@@ -1,0 +1,74 @@
+# Unified IPsec Solution - Root Requirements
+# ==========================================
+
+# Core Framework
+flask>=3.0.0
+flask-restful>=0.3.10
+flask-cors>=4.0.0
+flask-socketio>=5.3.6
+flask-jwt-extended>=4.6.0
+
+# Database
+sqlalchemy>=2.0.23
+alembic>=1.13.0
+psycopg2-binary>=2.9.9
+
+# Security & Cryptography
+cryptography>=41.0.7
+pyopenssl>=23.3.0
+pynacl>=1.5.0
+bcrypt>=4.1.1
+python-jose>=3.3.0
+
+# Configuration & Validation
+pyyaml>=6.0.1
+marshmallow>=3.20.1
+python-dotenv>=1.0.0
+jsonschema>=4.20.0
+
+# HTTP Client
+requests>=2.31.0
+httpx>=0.25.2
+aiohttp>=3.9.1
+
+# Async Support
+asyncio>=3.4.3
+celery>=5.3.6
+redis>=5.0.1
+
+# Templating
+jinja2>=3.1.2
+
+# CLI
+click>=8.1.7
+rich>=13.7.0
+tabulate>=0.9.0
+
+# Monitoring
+prometheus-client>=0.19.0
+psutil>=5.9.7
+
+# Logging
+python-json-logger>=2.0.7
+loguru>=0.7.2
+
+# Testing
+pytest>=7.4.3
+pytest-asyncio>=0.23.2
+pytest-cov>=4.1.0
+mock>=5.1.0
+faker>=22.0.0
+
+# Development
+black>=23.12.0
+flake8>=6.1.0
+mypy>=1.7.1
+pre-commit>=3.6.0
+
+# Production Server
+gunicorn>=21.2.0
+uvicorn>=0.25.0
+
+# Platform-specific (optional)
+# Windows: pywin32>=306
+# Linux: vici>=5.9.0

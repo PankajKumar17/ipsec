@@ -1,0 +1,55 @@
+# Central Management Server Requirements
+# ======================================
+
+# Web Framework
+flask>=3.0.0
+flask-restful>=0.3.10
+flask-cors>=4.0.0
+flask-socketio>=5.3.6
+flask-jwt-extended>=4.6.0
+flask-migrate>=4.0.5
+
+# Database
+sqlalchemy>=2.0.23
+alembic>=1.13.0
+psycopg2-binary>=2.9.9
+
+# Security & Cryptography
+cryptography>=41.0.7
+pyopenssl>=23.3.0
+bcrypt>=4.1.1
+python-jose>=3.3.0
+
+# Validation
+marshmallow>=3.20.1
+marshmallow-sqlalchemy>=0.29.0
+jsonschema>=4.20.0
+
+# Configuration
+pyyaml>=6.0.1
+python-dotenv>=1.0.0
+
+# HTTP Client
+requests>=2.31.0
+httpx>=0.25.2
+
+# Background Tasks
+celery>=5.3.6
+redis>=5.0.1
+
+# Templating
+jinja2>=3.1.2
+
+# Monitoring
+prometheus-client>=0.19.0
+
+# Logging
+python-json-logger>=2.0.7
+loguru>=0.7.2
+
+# Email
+flask-mail>=0.9.1
+
+# Production Server
+gunicorn>=21.2.0
+eventlet>=0.34.2

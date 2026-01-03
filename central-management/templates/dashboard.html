@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IPsec Central Management - Dashboard</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0"></script>
+    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+</head>
+<body>
+    <!-- Sidebar Navigation -->
+    <div class="sidebar" id="sidebar">
+        <div class="sidebar-header">
+            <h2>🔒 IPsec Manager</h2>
+            <button class="close-btn" id="closeSidebar">&times;</button>
+        </div>
+        
+        <nav class="sidebar-nav">
+            <a href="javascript:void(0)" class="nav-item active" data-tab="overview">
+                <span class="icon">📊</span>
+                <span class="text">Overview</span>
+            </a>
+            <a href="#tunnels" class="nav-item" data-tab="tunnels">
+                <span class="icon">🌐</span>
+                <span class="text">Tunnels</span>
+            </a>
+            <a href="javascript:void(0)" class="nav-item" data-tab="devices">
+                <span class="icon">📱</span>
+                <span class="text">Devices</span>
+            </a>
+            <a href="javascript:void(0)" class="nav-item" data-tab="monitoring">
+                <span class="icon">📈</span>
+                <span class="text">Real-Time Monitoring</span>
+            </a>
+            <a href="javascript:void(0)" class="nav-item" data-tab="alerts">
+                <span class="icon">🚨</span>
+                <span class="text">Alerts & Logs</span>
+            </a>
+            <a href="javascript:void(0)" class="nav-item" data-tab="config">
+                <span class="icon">⚙️</span>
+                <span class="text">Configuration</span>
+            </a>
+        </nav>
+        
+        <div class="sidebar-footer">
+            <div class="status-indicator">
+                <span class="status-dot"></span>
+                <span>Server Online</span>
+            </div>
+            <button onclick="logout()" style="margin-top: 10px; width: 100%; padding: 10px; background: rgba(244, 67, 54, 0.1); color: #f44336; border: 1px solid rgba(244, 67, 54, 0.3); border-radius: 8px; cursor: pointer; font-weight: 600;">
+                🚪 Logout
+            </button>
+        </div>
+    </div>
+
+    <!-- Main Content -->
+    <div class="main-content">
+        <!-- Top Bar -->
+        <div class="topbar">
+            <button class="hamburger" id="hamburger">
+                <span></span>
+                <span></span>
+                <span></span>
+            </button>
+            <h1 id="page-title">Dashboard Overview</h1>
+            <div class="topbar-stats">
+                <div class="stat-badge">
+                    <span class="label">Tunnels</span>
+                    <span class="value" id="active-tunnels">0</span>
+                </div>
+                <div class="stat-badge">
+                    <span class="label">Devices</span>
+                    <span class="value" id="total-devices">0</span>
+                </div>
+                <div class="stat-badge alert">
+                    <span class="label">Alerts</span>
+                    <span class="value" id="active-alerts">0</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Overview Tab -->
+        <div class="content-section active" id="overview">
+            <div class="cards-grid">
+                <div class="info-card">
+                    <h3>Active Tunnels</h3>
+                    <div class="big-number" id="overview-tunnels">0</div>
+                    <p>Currently established connections</p>
+                </div>
+                <div class="info-card">
+                    <h3>Registered Devices</h3>
+                    <div class="big-number" id="overview-devices">0</div>
+                    <p>Total devices in network</p>
+                </div>
+                <div class="info-card">
+                    <h3>Active Alerts</h3>
+                    <div class="big-number" id="overview-alerts">0</div>
+                    <p>Requires attention</p>
+                </div>
+                <div class="info-card">
+                    <h3>System Health</h3>
+                    <div class="big-number">100%</div>
+                    <p>All systems operational</p>
+                </div>
+            </div>
+            
+            <h2>Quick Actions</h2>
+            <div class="action-buttons">
+                <button class="action-card" onclick="switchToTab('tunnels')">
+                    <span class="icon">🌐</span>
+                    <span>Create Tunnel</span>
+                </button>
+                <button class="action-card" onclick="switchToTab('devices')">
+                    <span class="icon">📱</span>
+                    <span>Register Device</span>
+                </button>
+                <button class="action-card" onclick="switchToTab('alerts')">
+                    <span class="icon">🚨</span>
+                    <span>View Alerts</span>
+                </button>
+                <button class="action-card" onclick="switchToTab('monitoring')">
+                    <span class="icon">📈</span>
+                    <span>Monitor Traffic</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Tunnels Tab -->
+        <div class="content-section" id="tunnels">
+            <div class="section-header">
+                <h2>Tunnel Management</h2>
+                <button class="btn-primary" onclick="openAddTunnelModal()">+ Add Tunnel</button>
+            </div>
+            
+            <div class="topology-container" style="position: relative; overflow: auto; max-height: 600px; border: 1px solid #e0e0e0; border-radius: 8px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px; background: #f5f5f5; border-bottom: 1px solid #e0e0e0;">
+                    <h3 style="margin: 0;">Network Topology</h3>
+                    <div class="zoom-controls" style="display: flex; gap: 5px;">
+                        <button onclick="zoomIn()" class="btn-secondary" style="padding: 5px 12px; font-size: 16px; font-weight: bold;">+</button>
+                        <button onclick="zoomOut()" class="btn-secondary" style="padding: 5px 12px; font-size: 16px; font-weight: bold;">−</button>
+                        <button onclick="resetZoom()" class="btn-secondary" style="padding: 5px 12px; font-size: 12px;">Reset</button>
+                    </div>
+                </div>
+                <div style="overflow: auto; max-height: 550px;">
+                    <svg id="topology-svg" width="100%" height="600"></svg>
+                </div>
+            </div>
+            
+            <h3>Active Tunnels</h3>
+            <div class="table-container">
+                <table id="tunnel-table">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Name</th>
+                            <th>Source</th>
+                            <th>Destination</th>
+                            <th>Status</th>
+                            <th>Mode</th>
+                            <th>Uptime</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tunnel-tbody">
+                        <tr><td colspan="8" class="empty-state">No tunnels configured. Click "Add Tunnel" to create one.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Devices Tab -->
+        <div class="content-section" id="devices">
+            <div class="section-header">
+                <h2>Device Management</h2>
+                <div style="display: flex; gap: 10px;">
+                    <button class="btn-secondary" onclick="openRegisterDeviceIdPrompt()">+ Register Device ID</button>
+                    <button class="btn-primary" onclick="openAddDeviceModal()">+ Register Device</button>
+                </div>
+            </div>
+            
+            <div class="table-container">
+                <table id="devices-table">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Name</th>
+                            <th>Type</th>
+                            <th>IP Address</th>
+                            <th>Status</th>
+                            <th>Last Seen</th>
+                            <th>Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="devices-tbody">
+                        <tr><td colspan="7" class="empty-state">No devices registered. Click "Register Device" to add one.</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- Real-Time Monitoring Tab -->
+        <div class="content-section" id="monitoring">
+            <h2>Real-Time Traffic Statistics</h2>
+            
+            <div class="tunnel-selector">
+                <label for="tunnel-select">Select Tunnel:</label>
+                <select id="tunnel-select">
+                    <option value="all">All Tunnels</option>
+                </select>
+            </div>
+            
+            <div class="metrics-grid">
+                <div class="metric-card">
+                    <h3>Bandwidth Usage</h3>
+                    <canvas id="bandwidth-chart"></canvas>
+                    <div class="metric-stats">
+                        <span>TX: <strong id="tx-rate">0</strong> Mbps</span>
+                        <span>RX: <strong id="rx-rate">0</strong> Mbps</span>
+                    </div>
+                </div>
+
+                <div class="metric-card">
+                    <h3>Latency</h3>
+                    <canvas id="latency-chart"></canvas>
+                    <div class="metric-stats">
+                        <span>Avg: <strong id="avg-latency">0</strong> ms</span>
+                        <span>Max: <strong id="max-latency">0</strong> ms</span>
+                    </div>
+                </div>
+
+                <div class="metric-card">
+                    <h3>Packet Loss</h3>
+                    <canvas id="packet-loss-chart"></canvas>
+                    <div class="metric-stats">
+                        <span>Loss: <strong id="packet-loss">0</strong>%</span>
+                        <span>Jitter: <strong id="jitter">0</strong> ms</span>
+                    </div>
+                </div>
+
+                <div class="metric-card">
+                    <h3>Encryption Statistics</h3>
+                    <canvas id="encryption-chart"></canvas>
+                    <div class="metric-stats">
+                        <span>Encrypted: <strong id="encrypted-pkts">0</strong></span>
+                        <span>Decrypted: <strong id="decrypted-pkts">0</strong></span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Alerts & Logs Tab -->
+        <div class="content-section" id="alerts">
+            <h2>Event Logs & Alert Notifications</h2>
+            
+            <div class="alerts-section">
+                <h3>🚨 Active Alerts</h3>
+                <div class="filters">
+                    <button class="filter-btn active" data-severity="all">All</button>
+                    <button class="filter-btn" data-severity="critical">Critical</button>
+                    <button class="filter-btn" data-severity="warning">Warning</button>
+                    <button class="filter-btn" data-severity="info">Info</button>
+                </div>
+                <div id="alerts-container" class="alerts-list">
+                    <p class="empty-state">No active alerts</p>
+                </div>
+            </div>
+
+            <div class="logs-section">
+                <h3>📜 Event Logs</h3>
+                <div class="log-controls">
+                    <input type="text" id="log-search" placeholder="Search logs...">
+                    <select id="log-type">
+                        <option value="all">All Events</option>
+                        <option value="tunnel">Tunnel Events</option>
+                        <option value="security">Security Events</option>
+                        <option value="config">Configuration Changes</option>
+                        <option value="auth">Authentication</option>
+                    </select>
+                    <button id="export-logs" class="btn-secondary">Export</button>
+                </div>
+                <div id="logs-container" class="logs-list">
+                    <p class="empty-state">No logs available. Events will appear here.</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- Configuration Tab -->
+        <div class="content-section" id="config">
+            <h2>Configuration Management</h2>
+            
+            <div class="config-section">
+                <div class="config-card">
+                    <h3>🔑 Security Association (SA) Details</h3>
+                    <div id="sa-details">
+                        <table id="sa-table">
+                            <thead>
+                                <tr>
+                                    <th>SA ID</th>
+                                    <th>Tunnel</th>
+                                    <th>SPI</th>
+                                    <th>Encryption</th>
+                                    <th>Integrity</th>
+                                    <th>Lifetime</th>
+                                    <th>Status</th>
+                                </tr>
+                            </thead>
+                            <tbody id="sa-tbody">
+                                <tr><td colspan="7" class="empty-state">No active security associations</td></tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+
+                <div class="config-card">
+                    <h3>🗝️ Key Management</h3>
+                    <div class="key-management">
+                        <button class="btn-warning" onclick="rotateKeys()">🔄 Rotate Keys</button>
+                        <button class="btn-secondary" onclick="exportKeys()">📤 Export Keys</button>
+                        <button class="btn-secondary" onclick="backupConfig()">💾 Backup Configuration</button>
+                    </div>
+                    <div class="key-stats">
+                        <p>Next Key Rotation: <strong id="next-rotation">--</strong></p>
+                        <p>Last Backup: <strong id="last-backup">--</strong></p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Add Tunnel Modal -->
+    <div id="add-tunnel-modal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>Add New Tunnel</h2>
+                <span class="close" onclick="closeAddTunnelModal()">&times;</span>
+            </div>
+            <form id="add-tunnel-form" onsubmit="return safeSubmitTunnel(event)">
+                <label>Tunnel Name:</label>
+                <input type="text" id="tunnel-name" required>
+                
+                <label>Source Device:</label>
+                <select id="source-device" required>
+                    <option value="">Select source device</option>
+                </select>
+                
+                <label>Destination Device:</label>
+                <select id="dest-device" required>
+                    <option value="">Select destination device</option>
+                </select>
+                
+                <label>IPsec Mode:</label>
+                <select id="ipsec-mode">
+                    <option value="esp-tunnel">ESP Tunnel</option>
+                    <option value="esp-transport">ESP Transport</option>
+                    <option value="ah-tunnel">AH Tunnel</option>
+                    <option value="ah-transport">AH Transport</option>
+                    <option value="esp-ah-tunnel">ESP + AH Tunnel</option>
+                    <option value="esp-ah-transport">ESP + AH Transport</option>
+                </select>
+                
+                <label>Encryption Algorithm:</label>
+                <select id="encryption">
+                    <option value="aes256">AES-256</option>
+                    <option value="aes128">AES-128</option>
+                    <option value="3des">3DES</option>
+                </select>
+                
+                <label>Pre-shared Key (PSK):</label>
+                <input type="password" id="tunnel-psk" placeholder="Enter secure pre-shared key" required>
+                
+                <button type="submit" class="btn-primary">Create Tunnel</button>
+            </form>
+        </div>
+    </div>
+
+    <!-- Add Device Modal -->
+    <div id="add-device-modal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>Register New Device</h2>
+                <span class="close" onclick="closeAddDeviceModal()">&times;</span>
+            </div>
+            <form id="add-device-form">
+                <label>Device ID (optional):</label>
+                <input type="text" id="device-id" placeholder="Enter device UUID (e.g. from agent config)">
+
+                <label>Device Name:</label>
+                <input type="text" id="device-name" required>
+                
+                <label>Device Type:</label>
+                <select id="device-type" required>
+                    <option value="windows">Windows</option>
+                    <option value="linux_ubuntu">Linux (Ubuntu)</option>
+                    <option value="macos">macOS</option>
+                </select>
+                
+                <label>IP Address:</label>
+                <input type="text" id="device-ip" placeholder="192.168.1.100" required>
+                
+                <label>Description:</label>
+                <textarea id="device-description" rows="3"></textarea>
+                
+                <button type="submit" class="btn-primary">Register Device</button>
+            </form>
+        </div>
+    </div>
+
+    <!-- View Tunnel Details Modal -->
+    <div id="view-tunnel-modal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>Tunnel Details</h2>
+                <span class="close" onclick="closeViewTunnelModal()">&times;</span>
+            </div>
+            <div style="padding: 25px;">
+                <h3 style="margin-top: 0; color: var(--primary-color);">Basic Information</h3>
+                <table style="width: 100%; border-collapse: collapse;">
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Name:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-name">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">ID:</td>
+                        <td style="padding: 12px 0; font-family: monospace; font-size: 0.9em;" id="view-tunnel-id">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Description:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-description">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">IPsec Mode:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-mode">-</td>
+                    </tr>
+                </table>
+
+                <h3 style="margin-top: 30px; color: var(--primary-color);">Endpoints</h3>
+                <table style="width: 100%; border-collapse: collapse;">
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Local Address:</td>
+                        <td style="padding: 12px 0; font-family: monospace;" id="view-tunnel-local">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Local Subnet:</td>
+                        <td style="padding: 12px 0; font-family: monospace;" id="view-tunnel-local-subnet">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Remote Gateway:</td>
+                        <td style="padding: 12px 0; font-family: monospace;" id="view-tunnel-remote">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Remote Subnet:</td>
+                        <td style="padding: 12px 0; font-family: monospace;" id="view-tunnel-remote-subnet">-</td>
+                    </tr>
+                </table>
+
+                <h3 style="margin-top: 30px; color: var(--primary-color);">Cryptography</h3>
+                <table style="width: 100%; border-collapse: collapse;">
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Encryption:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-encryption">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Integrity:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-integrity">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">DH Group:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-dh-group">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">IKE Version:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-ike-version">-</td>
+                    </tr>
+                </table>
+
+                <h3 style="margin-top: 30px; color: var(--primary-color);">Status</h3>
+                <table style="width: 100%; border-collapse: collapse;">
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">IKE State:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-ike-state">-</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Child State:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-child-state">-</td>
+                    </tr>
+                </table>
+
+                <h3 style="margin-top: 30px; color: var(--primary-color);">Traffic Statistics</h3>
+                <table style="width: 100%; border-collapse: collapse;">
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Bytes In:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-bytes-in">0 Bytes</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Bytes Out:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-bytes-out">0 Bytes</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Packets In:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-packets-in">0</td>
+                    </tr>
+                    <tr style="border-bottom: 1px solid #e0e0e0;">
+                        <td style="padding: 12px 0; font-weight: bold; color: #555;">Packets Out:</td>
+                        <td style="padding: 12px 0;" id="view-tunnel-packets-out">0</td>
+                    </tr>
+                </table>
+
+                <button onclick="closeViewTunnelModal()" class="btn-secondary" style="margin-top: 25px; width: 100%;">Close</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit Tunnel Modal -->
+    <div id="edit-tunnel-modal" class="modal">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2>Edit Tunnel</h2>
+                <span class="close" onclick="closeEditTunnelModal()">&times;</span>
+            </div>
+            <form id="edit-tunnel-form" onsubmit="handleEditTunnel(event)">
+                <input type="hidden" id="edit-tunnel-id">
+                
+                <label>Tunnel Name:</label>
+                <input type="text" id="edit-tunnel-name" required>
+                
+                <label>Description:</label>
+                <textarea id="edit-tunnel-description" rows="3"></textarea>
+                
+                <label>IPsec Mode:</label>
+                <select id="edit-ipsec-mode" required>
+                    <option value="esp-tunnel">ESP Tunnel</option>
+                    <option value="esp-transport">ESP Transport</option>
+                    <option value="ah-tunnel">AH Tunnel</option>
+                    <option value="ah-transport">AH Transport</option>
+                    <option value="esp-ah-tunnel">ESP + AH Tunnel</option>
+                    <option value="esp-ah-transport">ESP + AH Transport</option>
+                </select>
+                
+                <label>Encryption Algorithm:</label>
+                <input type="text" id="edit-encryption" placeholder="aes256">
+                
+                <label>Integrity Algorithm:</label>
+                <input type="text" id="edit-integrity" placeholder="sha256">
+                
+                <label>DH Group:</label>
+                <input type="text" id="edit-dh-group" placeholder="group14">
+                
+                <label>IKE Version:</label>
+                <select id="edit-ike-version">
+                    <option value="ikev2">IKEv2</option>
+                    <option value="ikev1">IKEv1</option>
+                </select>
+                
+                <label>Perfect Forward Secrecy:</label>
+                <select id="edit-pfs">
+                    <option value="yes">Yes</option>
+                    <option value="no">No</option>
+                </select>
+                
+                <button type="submit" class="btn-primary">Update Tunnel</button>
+                <button type="button" class="btn-secondary" onclick="closeEditTunnelModal()">Cancel</button>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        // Safety wrapper: prevents full page reload even if dashboard.js fails to load
+        // or if handleAddTunnel throws. Always returns false to cancel native submit.
+        function safeSubmitTunnel(e) {
+            try {
+                if (e && e.preventDefault) e.preventDefault();
+
+                if (typeof handleAddTunnel === 'function') {
+                    Promise.resolve(handleAddTunnel(e)).catch((err) => {
+                        console.error('Create tunnel failed:', err);
+                        alert('Error creating tunnel: ' + (err && err.message ? err.message : String(err)));
+                    });
+                } else {
+                    console.error('handleAddTunnel is not defined (dashboard.js not loaded?)');
+                    alert('Create Tunnel handler not loaded. Hard refresh the page (Ctrl+F5) and try again.');
+                }
+            } catch (err) {
+                console.error('Create tunnel submit crashed:', err);
+                alert('Error creating tunnel: ' + (err && err.message ? err.message : String(err)));
+            }
+            return false;
+        }
+    </script>
+    <script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+</body>
+</html>

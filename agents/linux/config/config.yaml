@@ -1,0 +1,128 @@
+# Linux IPsec Agent Configuration
+# /etc/unified-ipsec/config.yaml
+
+# Server connection settings
+server:
+  url: "https://central-server.example.com:8443"
+  api_version: "v1"
+  verify_ssl: true
+  ca_cert: "/etc/unified-ipsec/certs/ca.crt"
+  timeout: 30
+
+# Agent settings
+agent:
+  # Device ID (auto-generated if not set)
+  # device_id: ""
+  
+  # API key for authentication
+  # api_key: ""
+  
+  # Heartbeat interval in seconds
+  heartbeat_interval: 60
+  
+  # Policy sync interval in seconds
+  sync_interval: 300
+  
+  # Tunnel monitoring interval in seconds
+  monitor_interval: 30
+  
+  # Enable automatic reconnection
+  auto_reconnect: true
+  
+  # Reconnection delay in seconds
+  reconnect_delay: 30
+
+# StrongSwan settings
+strongswan:
+  # VICI socket path
+  vici_socket: "/var/run/charon.vici"
+  
+  # Configuration directory
+  config_dir: "/etc/swanctl"
+  
+  # Certificate directories
+  certs_dir: "/etc/swanctl/x509"
+  ca_dir: "/etc/swanctl/x509ca"
+  private_dir: "/etc/swanctl/private"
+
+# Logging configuration
+logging:
+  level: "INFO"
+  file: "/var/log/unified-ipsec/agent.log"
+  max_size: 10485760  # 10MB
+  backup_count: 5
+  console: false
+  detailed: false
+  
+  # Syslog
+  syslog: true
+  syslog_facility: "daemon"
+
+# Certificate settings
+certificates:
+  # Auto-request certificate if missing
+  auto_request: true
+  
+  # Certificate renewal threshold (days before expiry)
+  renewal_threshold: 30
+  
+  # Local certificate paths
+  local_cert: "/etc/unified-ipsec/certs/device.crt"
+  local_key: "/etc/unified-ipsec/certs/device.key"
+
+# IPsec default settings
+ipsec:
+  # Default IKE proposal
+  ike_proposal:
+    encryption: "aes256-gcm"
+    integrity: "sha256"
+    dh_group: 19
+    lifetime: 86400
+  
+  # Default ESP proposal  
+  esp_proposal:
+    encryption: "aes256-gcm"
+    integrity: "sha256"
+    dh_group: 19
+    lifetime: 3600
+  
+  # DPD (Dead Peer Detection)
+  dpd:
+    interval: 30
+    timeout: 120
+  
+  # NAT-T settings
+  nat_traversal:
+    enabled: true
+    port: 4500
+  
+  # MOBIKE support
+  mobike: true
+
+# XFRM interface settings
+xfrm:
+  # Use XFRM interfaces for route-based VPN
+  use_xfrm_interfaces: false
+  
+  # Interface prefix
+  interface_prefix: "ipsec"
+
+# Monitoring settings
+monitoring:
+  # Enable local metrics collection
+  enabled: true
+  
+  # Metrics collection interval
+  interval: 60
+  
+  # Prometheus metrics endpoint
+  prometheus:
+    enabled: false
+    port: 9100
+
+# Security settings
+security:
+  # Allowed server certificates (pinning)
+  # certificate_pins:
+  #   - "sha256//hash1"
+  #   - "sha256//hash2"

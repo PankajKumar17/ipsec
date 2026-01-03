@@ -1,0 +1,209 @@
+# Unified IPsec Solution - Docker Compose Configuration
+# =====================================================
+
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:16-alpine
+    container_name: ipsec-postgres
+    environment:
+      POSTGRES_DB: ipsec_db
+      POSTGRES_USER: ipsec_admin
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-secure_password_change_me}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+      - ./database/sample-data.sql:/docker-entrypoint-initdb.d/02-sample-data.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - ipsec-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ipsec_admin -d ipsec_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: ipsec-redis
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-redis_password}
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - ipsec-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # Central Management Server
+  central-server:
+    build:
+      context: .
+      dockerfile: deployment/docker/Dockerfile.central-server
+    container_name: ipsec-central-server
+    environment:
+      - FLASK_ENV=${FLASK_ENV:-production}
+      - DATABASE_URL=postgresql://ipsec_admin:${DB_PASSWORD:-secure_password_change_me}@postgres:5432/ipsec_db
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-redis_password}@redis:6379/0
+      - SECRET_KEY=${SECRET_KEY:-your-secret-key-change-in-production}
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-your-jwt-secret-change-in-production}
+      - PKI_CA_CERT=/app/pki/ca/ca-cert.pem
+      - PKI_CA_KEY=/app/pki/ca/ca-key.pem
+    volumes:
+      - ./central-management/pki:/app/pki
+      - ./config:/app/config
+      - server_logs:/app/logs
+    ports:
+      - "8443:8443"
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - ipsec-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    restart: unless-stopped
+
+  # Celery Worker for Background Tasks
+  celery-worker:
+    build:
+      context: .
+      dockerfile: deployment/docker/Dockerfile.central-server
+    container_name: ipsec-celery-worker
+    command: celery -A central_management.celery_app worker --loglevel=info
+    environment:
+      - DATABASE_URL=postgresql://ipsec_admin:${DB_PASSWORD:-secure_password_change_me}@postgres:5432/ipsec_db
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-redis_password}@redis:6379/0
+      - SECRET_KEY=${SECRET_KEY:-your-secret-key-change-in-production}
+    volumes:
+      - ./central-management/pki:/app/pki
+      - ./config:/app/config
+    depends_on:
+      - postgres
+      - redis
+      - central-server
+    networks:
+      - ipsec-network
+    restart: unless-stopped
+
+  # Celery Beat Scheduler
+  celery-beat:
+    build:
+      context: .
+      dockerfile: deployment/docker/Dockerfile.central-server
+    container_name: ipsec-celery-beat
+    command: celery -A central_management.celery_app beat --loglevel=info
+    environment:
+      - DATABASE_URL=postgresql://ipsec_admin:${DB_PASSWORD:-secure_password_change_me}@postgres:5432/ipsec_db
+      - REDIS_URL=redis://:${REDIS_PASSWORD:-redis_password}@redis:6379/0
+    depends_on:
+      - postgres
+      - redis
+      - celery-worker
+    networks:
+      - ipsec-network
+    restart: unless-stopped
+
+  # Web Dashboard (React)
+  web-dashboard:
+    build:
+      context: ./central-management/web-dashboard
+      dockerfile: Dockerfile
+    container_name: ipsec-dashboard
+    environment:
+      - REACT_APP_API_URL=https://localhost:8443/api/v1
+    ports:
+      - "3000:80"
+    depends_on:
+      - central-server
+    networks:
+      - ipsec-network
+    restart: unless-stopped
+
+  # Prometheus Monitoring
+  prometheus:
+    image: prom/prometheus:v2.48.0
+    container_name: ipsec-prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--web.enable-lifecycle'
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    networks:
+      - ipsec-network
+    restart: unless-stopped
+
+  # Grafana Dashboard
+  grafana:
+    image: grafana/grafana:10.2.2
+    container_name: ipsec-grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_USER:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+    networks:
+      - ipsec-network
+    restart: unless-stopped
+
+  # Nginx Reverse Proxy (Production)
+  nginx:
+    image: nginx:alpine
+    container_name: ipsec-nginx
+    volumes:
+      - ./deployment/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deployment/nginx/ssl:/etc/nginx/ssl:ro
+    ports:
+      - "443:443"
+      - "80:80"
+    depends_on:
+      - central-server
+      - web-dashboard
+    networks:
+      - ipsec-network
+    restart: unless-stopped
+    profiles:
+      - production
+
+networks:
+  ipsec-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+volumes:
+  postgres_data:
+  redis_data:
+  server_logs:
+  prometheus_data:
+  grafana_data:

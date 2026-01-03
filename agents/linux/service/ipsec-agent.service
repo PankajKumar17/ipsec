@@ -1,0 +1,33 @@
+[Unit]
+Description=Unified IPsec Agent
+Documentation=https://github.com/unified-ipsec/unified-ipsec-solution
+After=network.target strongswan.service
+Wants=strongswan.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ipsec-agent -c /etc/unified-ipsec/config.yaml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=30
+
+# Security settings
+User=root
+Group=root
+NoNewPrivileges=no
+
+# Environment
+Environment=PYTHONUNBUFFERED=1
+Environment=LANG=C.UTF-8
+
+# Resource limits
+LimitNOFILE=65535
+LimitNPROC=65535
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ipsec-agent
+
+[Install]
+WantedBy=multi-user.target

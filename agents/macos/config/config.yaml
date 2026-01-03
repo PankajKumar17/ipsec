@@ -1,0 +1,50 @@
+# macOS IPsec Agent Configuration
+# /etc/ipsec-agent/config.yaml
+
+# Agent identification
+device_id: ""  # Auto-generated on first registration
+hostname: ""   # Auto-detected if empty
+
+# Central Management API
+api_url: "http://192.168.223.95:8443/api/v1"
+api_key: ""
+api_username: ""
+api_password: ""
+verify_ssl: false
+api_timeout: 30
+
+# Logging
+log_level: "INFO"  # DEBUG, INFO, WARNING, ERROR
+log_file: "/var/log/ipsec-agent/agent.log"
+log_max_size: 10485760  # 10MB
+log_backup_count: 5
+
+# Heartbeat and sync
+heartbeat_interval: 60
+config_sync_interval: 300
+monitor_interval: 30
+
+# Packet Filter
+enable_pf: true
+
+# Certificate settings
+certificate_dir: "/etc/ipsec-agent/certs"
+keychain_path: "/Library/Keychains/System.keychain"
+
+# Default tunnel settings
+default_ike_encryption: "aes256"
+default_ike_integrity: "sha256"
+default_ike_dh_group: 14
+default_esp_encryption: "aes256"
+default_esp_integrity: "sha256"
+default_esp_dh_group: 14
+default_keep_alive: 20
+default_dpd_interval: 30
+
+# Network settings
+nat_traversal: true
+mobike: true
+
+# Feature flags
+auto_reconnect: true
+enable_ipv6: false

@@ -1,0 +1,110 @@
+#!/bin/bash
+# postinstall script for Unified IPsec Agent
+
+set -e
+
+echo "=============================================="
+echo "Installing Unified IPsec Agent for macOS..."
+echo "=============================================="
+
+# Install strongSwan if not present
+if ! command -v ipsec &> /dev/null; then
+    echo "📦 Installing strongSwan..."
+    if command -v brew &> /dev/null; then
+        brew install strongswan
+        echo "✅ strongSwan installed"
+    else
+        echo "❌ Homebrew not found!"
+        echo "Please install Homebrew first: https://brew.sh"
+        echo "Then run: brew install strongswan"
+        exit 1
+    fi
+else
+    echo "✅ strongSwan already installed"
+fi
+
+# Create directories
+echo "📁 Creating directories..."
+mkdir -p "/Library/Application Support/UnifiedIPsec"
+mkdir -p "/usr/local/var/log"
+mkdir -p "/usr/local/etc"
+
+# Copy agent
+echo "📝 Installing agent..."
+cp /tmp/unified-ipsec/ipsec_agent_macos.py /usr/local/bin/unified-ipsec-agent
+chmod +x /usr/local/bin/unified-ipsec-agent
+
+# Prompt for server URL (default to localhost)
+SERVER_URL="${MANAGEMENT_SERVER_URL:-http://10.221.108.81:8443}"
+
+echo "🔧 Creating configuration..."
+# Create initial config
+cat > "/Library/Application Support/UnifiedIPsec/config.json" << EOF
+{
+  "server_url": "$SERVER_URL",
+  "poll_interval": 30,
+  "device_id": null
+}
+EOF
+
+chmod 644 "/Library/Application Support/UnifiedIPsec/config.json"
+
+# Create LaunchDaemon for auto-start
+echo "⚙️  Setting up auto-start service..."
+cat > /Library/LaunchDaemons/com.unified.ipsec.agent.plist << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.unified.ipsec.agent</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/usr/local/bin/unified-ipsec-agent</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardErrorPath</key>
+    <string>/var/log/unified-ipsec-agent.log</string>
+    <key>StandardOutPath</key>
+    <string>/var/log/unified-ipsec-agent.log</string>
+    <key>WorkingDirectory</key>
+    <string>/tmp</string>
+</dict>
+</plist>
+EOF
+
+chmod 644 /Library/LaunchDaemons/com.unified.ipsec.agent.plist
+
+# Load LaunchDaemon
+echo "🚀 Starting agent service..."
+launchctl load /Library/LaunchDaemons/com.unified.ipsec.agent.plist 2>/dev/null || true
+
+echo ""
+echo "=============================================="
+echo "✅ Installation complete!"
+echo "=============================================="
+echo ""
+echo "📡 Management Server: $SERVER_URL"
+echo "📋 Config file: /Library/Application Support/UnifiedIPsec/config.json"
+echo "📄 Log file: /var/log/unified-ipsec-agent.log"
+echo ""
+echo "The agent will auto-start and register with the management server."
+echo ""
+echo "To view logs:"
+echo "  tail -f /var/log/unified-ipsec-agent.log"
+echo ""
+echo "To manually start/stop the agent:"
+echo "  sudo launchctl start com.unified.ipsec.agent"
+echo "  sudo launchctl stop com.unified.ipsec.agent"
+echo ""
+echo "To configure tunnels:"
+echo "  1. Open dashboard: http://YOUR_SERVER_IP:8443/dashboard"
+echo "  2. This Mac will appear in the Devices list"
+echo "  3. Create tunnels from the dashboard"
+echo "=============================================="
+
+exit 0

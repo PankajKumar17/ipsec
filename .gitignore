@@ -1,0 +1,163 @@
+# Unified IPsec Solution - Git Ignore
+# ===================================
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environment
+venv/
+ENV/
+env/
+.venv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.pydevproject
+.settings/
+*.sublime-workspace
+*.sublime-project
+
+# Testing
+.tox/
+.nox/
+.coverage
+.coverage.*
+htmlcov/
+.pytest_cache/
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+
+# Logs
+*.log
+logs/
+*.log.*
+
+# Database
+*.db
+*.sqlite3
+
+# Environment Variables
+.env
+.env.local
+.env.*.local
+*.env
+
+# Security - NEVER COMMIT THESE
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+secrets/
+private/
+ca-key.pem
+
+# Keep CA cert for reference (public)
+!ca-cert.pem
+
+# Node.js (Web Dashboard)
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+package-lock.json
+yarn.lock
+
+# Build outputs
+*.js.map
+dist/
+build/
+.next/
+out/
+
+# OS Files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Documentation builds
+docs/_build/
+site/
+
+# Docker
+docker-compose.override.yml
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+*.temp
+*.bak
+
+# Test Results (keep structure, ignore content)
+tests/test-results/logs/*.log
+tests/test-results/wireshark-captures/*.pcap
+tests/test-results/screenshots/*.png
+tests/test-results/performance/*.csv
+
+# Binary packages
+*.deb
+*.rpm
+*.msi
+*.exe
+*.pkg
+*.dmg
+
+# Celery
+celerybeat-schedule
+celerybeat.pid
+
+# Jupyter
+.ipynb_checkpoints/
+
+# MyPy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Profiling
+*.prof
+
+# Backup files
+*.bak
+*.backup
+
+# Local configuration overrides
+config/local/
+*.local.yaml
+*.local.yml

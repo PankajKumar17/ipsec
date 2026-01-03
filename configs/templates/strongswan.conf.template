@@ -1,0 +1,205 @@
+# StrongSwan Configuration Template
+# /etc/strongswan.conf
+
+charon {
+    # Load modules
+    load_modular = yes
+    
+    # Logging
+    filelog {
+        /var/log/strongswan/charon.log {
+            time_format = %b %e %T
+            ike_name = yes
+            append = no
+            default = 1
+            flush_line = yes
+            ike = 2
+            net = 1
+        }
+    }
+    
+    # Syslog
+    syslog {
+        identifier = charon
+        daemon {
+            default = 1
+        }
+        auth {
+            default = 1
+            ike = 2
+        }
+    }
+    
+    # Thread pool
+    threads = 16
+    
+    # Retransmission
+    retransmit_tries = 5
+    retransmit_timeout = 4
+    retransmit_base = 2
+    
+    # IKE fragmentation
+    fragment_size = 1280
+    
+    # NAT keepalive
+    keep_alive = 20s
+    
+    # DPD
+    dpd_timeout = 30
+    
+    # XFRM interface support
+    install_routes = yes
+    install_virtual_ip = yes
+    
+    # Certificate validation
+    revocation = strict
+    
+    # Plugins
+    plugins {
+        include strongswan.d/charon/*.conf
+    }
+}
+
+# Connection defaults
+include /etc/strongswan.d/*.conf
+
+---
+# StrongSwan IPsec connections
+# /etc/ipsec.conf
+
+config setup
+    charondebug="ike 2, knl 2, cfg 2, net 2, esp 2, dmn 2, mgr 2"
+    uniqueids=yes
+    strictcrlpolicy=no
+
+# Default connection settings
+conn %default
+    keyexchange=ikev2
+    ike=aes256-sha256-modp2048,aes256-sha384-modp2048,aes256-sha512-modp2048!
+    esp=aes256-sha256-modp2048,aes256-sha384-modp2048!
+    dpdaction=restart
+    dpddelay=30s
+    dpdtimeout=150s
+    rekey=yes
+    reauth=no
+    keyingtries=%forever
+    closeaction=restart
+    mobike=yes
+
+# Site-to-Site VPN Template
+conn site-to-site-template
+    left=%defaultroute
+    leftid=@${LOCAL_ID}
+    leftcert=${LOCAL_CERT}
+    leftsubnet=${LOCAL_SUBNET}
+    leftfirewall=yes
+    right=${REMOTE_ADDRESS}
+    rightid=@${REMOTE_ID}
+    rightsubnet=${REMOTE_SUBNET}
+    auto=start
+
+# Remote Access VPN Template (for roadwarriors)
+conn remote-access-template
+    left=%defaultroute
+    leftid=@${LOCAL_ID}
+    leftcert=${LOCAL_CERT}
+    leftsubnet=0.0.0.0/0
+    right=%any
+    rightid=%any
+    rightsourceip=${VPN_POOL}
+    rightdns=${DNS_SERVERS}
+    auto=add
+
+# PSK-based connection template
+conn psk-template
+    authby=psk
+    left=%defaultroute
+    leftid=${LOCAL_ID}
+    right=${REMOTE_ADDRESS}
+    rightid=${REMOTE_ID}
+    auto=start
+
+---
+# IPsec secrets
+# /etc/ipsec.secrets
+
+# Private key for certificates
+: RSA "${PRIVATE_KEY_FILE}"
+
+# PSK examples (DO NOT commit real secrets!)
+# ${LOCAL_ID} ${REMOTE_ID} : PSK "your-pre-shared-key"
+
+# EAP credentials
+# user : EAP "password"
+
+---
+# SWANCTL Configuration (modern alternative)
+# /etc/swanctl/swanctl.conf
+
+connections {
+    site-to-site {
+        version = 2
+        proposals = aes256-sha256-modp2048, aes256-sha384-modp2048
+        dpd_delay = 30s
+        rekey_time = 4h
+        
+        local {
+            auth = pubkey
+            certs = ${LOCAL_CERT}
+            id = ${LOCAL_ID}
+        }
+        
+        remote {
+            auth = pubkey
+            id = ${REMOTE_ID}
+        }
+        
+        children {
+            net {
+                local_ts = ${LOCAL_SUBNET}
+                remote_ts = ${REMOTE_SUBNET}
+                esp_proposals = aes256-sha256-modp2048
+                rekey_time = 1h
+                dpd_action = restart
+                start_action = start
+            }
+        }
+    }
+    
+    roadwarrior {
+        version = 2
+        proposals = aes256-sha256-modp2048
+        pools = vpn_pool
+        
+        local {
+            auth = pubkey
+            certs = ${SERVER_CERT}
+            id = ${SERVER_ID}
+        }
+        
+        remote {
+            auth = pubkey
+        }
+        
+        children {
+            remote-access {
+                local_ts = 0.0.0.0/0
+                esp_proposals = aes256-sha256
+                rekey_time = 1h
+            }
+        }
+    }
+}
+
+pools {
+    vpn_pool {
+        addrs = 10.100.0.0/24
+        dns = 8.8.8.8, 8.8.4.4
+    }
+}
+
+secrets {
+    private {
+        file = ${PRIVATE_KEY_FILE}
+    }
+}
