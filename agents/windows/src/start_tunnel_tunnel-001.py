@@ -110,10 +110,74 @@ if result:
     print('=' * 60)
     
     # Dashboard configuration
-    dashboard_url = 'http://10.221.108.1:8443/api/v1/tunnels/stats'
-    start_time = datetime.utcnow()
+    import socket
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
     
-    # Keep running and show stats
+    dashboard_base = 'http://10.221.108.1:8443/api/v1'
+    start_time = datetime.utcnow()
+    device_id = None
+    tunnel_id = None
+    
+    # Get local IP address
+    local_ip = '0.0.0.0'
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(('10.221.108.1', 5500))
+        local_ip = s.getsockname()[0]
+        s.close()
+    except:
+        pass
+    
+    hostname = socket.gethostname()
+    
+    # Step 1: Register device
+    try:
+        print(f'[DASHBOARD] Registering device {hostname} at {local_ip}...')
+        device_payload = {
+            'hostname': hostname,
+            'os_type': 'windows',
+            'os_version': 'Windows 11',
+            'agent_version': '1.0.0',
+            'ip_addresses': [local_ip]
+        }
+        resp = requests.post(f'{dashboard_base}/devices/register', json=device_payload, timeout=5, verify=False)
+        if resp.status_code in [200, 201]:
+            device_id = resp.json().get('device_id')
+            print(f'[DASHBOARD] Device registered: ID={device_id}')
+        else:
+            print(f'[DASHBOARD] Device registration failed: {resp.status_code}')
+    except Exception as e:
+        print(f'[DASHBOARD] Device registration error: {e}')
+    
+    # Step 2: Create tunnel in dashboard
+    if device_id:
+        try:
+            print(f'[DASHBOARD] Creating tunnel tunnel-001...')
+            tunnel_payload = {
+                'name': 'Custom Tunnel tunnel-001',
+                'device_id': device_id,
+                'local_address': local_ip,
+                'local_subnet': '10.255.0.5/30',
+                'remote_gateway': '10.221.108.1',
+                'remote_subnet': '10.255.0.6/30',
+                'ipsec_mode': 'esp-tunnel',
+                'encryption_algorithm': 'aes256gcm',
+                'integrity_algorithm': 'sha256',
+                'dh_group': 'ecdhp256',
+                'psk': 'test-shared-secret-123',
+                'auto_start': False
+            }
+            resp = requests.post(f'{dashboard_base}/tunnels', json=tunnel_payload, timeout=5, verify=False)
+            if resp.status_code in [200, 201]:
+                tunnel_id = resp.json().get('tunnel', {}).get('id')
+                print(f'[DASHBOARD] Tunnel created: ID={tunnel_id}')
+            else:
+                print(f'[DASHBOARD] Tunnel creation failed: {resp.status_code} - {resp.text}')
+        except Exception as e:
+            print(f'[DASHBOARD] Tunnel creation error: {e}')
+    
+    # Step 3: Keep running and update stats
     try:
         while True:
             time.sleep(5)
@@ -122,26 +186,25 @@ if result:
                 if t['id'] == 'tunnel-001':
                     bytes_in = t['bytes_in']
                     bytes_out = t['bytes_out']
+                    packets_in = t.get('packets_in', 0)
+                    packets_out = t.get('packets_out', 0)
                     print(f'Stats - Bytes In: {bytes_in}, Bytes Out: {bytes_out}')
                     
-                    # Send stats to dashboard
-                    try:
-                        uptime = int((datetime.utcnow() - start_time).total_seconds())
-                        payload = {
-                            'tunnel_id': 'tunnel-001',
-                            'name': 'Custom Tunnel tunnel-001',
-                            'status': 'UP',
-                            'peer_address': '10.221.108.1',
-                            'peer_port': 5500,
-                            'local_vip': '10.255.0.5',
-                            'peer_vip': '10.255.0.6',
-                            'bytes_in': bytes_in,
-                            'bytes_out': bytes_out,
-                            'uptime_seconds': uptime
-                        }
-                        requests.post(dashboard_url, json=payload, timeout=2, verify=False)
-                    except Exception as e:
-                        pass  # Silently ignore dashboard errors
+                    # Update stats in dashboard
+                    if tunnel_id:
+                        try:
+                            stats_payload = {
+                                'ike_state': 'established',
+                                'child_state': 'established',
+                                'bytes_in': bytes_in,
+                                'bytes_out': bytes_out,
+                                'packets_in': packets_in,
+                                'packets_out': packets_out
+                            }
+                            requests.post(f'{dashboard_base}/tunnels/{tunnel_id}/stats', 
+                                        json=stats_payload, timeout=2, verify=False)
+                        except Exception as e:
+                            pass  # Silently ignore dashboard errors
     except KeyboardInterrupt:
         print('Stopping tunnel...')
 else:
