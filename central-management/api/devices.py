@@ -236,7 +236,7 @@ def list_devices():
     status = request.args.get('status')
     os_type = request.args.get('os_type')
     
-    query = Device.query.filter_by(is_active=True)
+    query = Device.query
     
     if status:
         try:
@@ -440,22 +440,28 @@ def update_device(device_id):
 @bp.route('/<device_id>', methods=['DELETE'])
 def delete_device(device_id):
     """
-    Delete (deactivate) a device.
+    Delete a device permanently from the database.
     """
     device = Device.query.get(device_id)
     
     if not device:
         return jsonify({'status': 'error', 'message': 'Device not found'}), 404
     
-    # Soft delete
-    device.is_active = False
-    device.status = DeviceStatus.OFFLINE
-    db.session.commit()
-    
-    return jsonify({
-        'status': 'success',
-        'message': 'Device deleted successfully'
-    })
+    try:
+        # Hard delete - permanently remove from database
+        db.session.delete(device)
+        db.session.commit()
+        
+        return jsonify({
+            'status': 'success',
+            'message': 'Device deleted successfully'
+        })
+    except Exception as e:
+        db.session.rollback()
+        return jsonify({
+            'status': 'error',
+            'message': f'Failed to delete device: {str(e)}'
+        }), 500
 
 
 @bp.route('/<device_id>/status', methods=['GET'])

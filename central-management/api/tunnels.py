@@ -737,7 +737,7 @@ def get_crypto_options():
 
 
 @bp.route('/stats', methods=['POST'])
-def update_tunnel_stats():
+def report_tunnel_stats():
     """
     Update tunnel statistics from agent.
     
