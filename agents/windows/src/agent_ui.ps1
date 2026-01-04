@@ -38,6 +38,8 @@ $Script:ServerURL = "http://localhost:8443/api/v1/devices"
 $Script:DeviceID = Get-DeviceID
 $Script:LogBuffer = New-Object System.Collections.ArrayList
 $Script:StartTime = Get-Date
+$Script:CustomTunnels = @{}  # Track custom Wintun tunnels
+$Script:TunnelProcesses = @{}  # Track running tunnel processes
 
 # Main Form
 $form = New-Object System.Windows.Forms.Form
@@ -160,6 +162,15 @@ $btnRefresh.BackColor = [System.Drawing.Color]::FromArgb(0, 120, 215)
 $btnRefresh.ForeColor = [System.Drawing.Color]::White
 $btnRefresh.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
 $groupTunnels.Controls.Add($btnRefresh)
+
+$btnCreateTunnel = New-Object System.Windows.Forms.Button
+$btnCreateTunnel.Location = New-Object System.Drawing.Point(340, 250)
+$btnCreateTunnel.Size = New-Object System.Drawing.Size(120, 35)
+$btnCreateTunnel.Text = "New Tunnel"
+$btnCreateTunnel.BackColor = [System.Drawing.Color]::Purple
+$btnCreateTunnel.ForeColor = [System.Drawing.Color]::White
+$btnCreateTunnel.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+$groupTunnels.Controls.Add($btnCreateTunnel)
 
 # Quick Stats
 $groupStats = New-Object System.Windows.Forms.GroupBox
@@ -307,7 +318,132 @@ $txtCurrentConfig.Font = New-Object System.Drawing.Font("Consolas", 9)
 $txtCurrentConfig.ReadOnly = $true
 $groupCurrentConfig.Controls.Add($txtCurrentConfig)
 
-# ============== TAB 4: DIAGNOSTICS ==============
+# ============== TAB 4: CUSTOM TUNNELS ==============
+$tabCustom = New-Object System.Windows.Forms.TabPage
+$tabCustom.Text = "Custom Tunnels"
+$tabCustom.BackColor = [System.Drawing.Color]::WhiteSmoke
+$tabControl.Controls.Add($tabCustom)
+
+$groupNewTunnel = New-Object System.Windows.Forms.GroupBox
+$groupNewTunnel.Location = New-Object System.Drawing.Point(10, 10)
+$groupNewTunnel.Size = New-Object System.Drawing.Size(830, 180)
+$groupNewTunnel.Text = "Create Wintun Tunnel"
+$tabCustom.Controls.Add($groupNewTunnel)
+
+$lblTunnelName = New-Object System.Windows.Forms.Label
+$lblTunnelName.Location = New-Object System.Drawing.Point(10, 25)
+$lblTunnelName.Size = New-Object System.Drawing.Size(120, 20)
+$lblTunnelName.Text = "Tunnel Name:"
+$groupNewTunnel.Controls.Add($lblTunnelName)
+
+$txtTunnelName = New-Object System.Windows.Forms.TextBox
+$txtTunnelName.Location = New-Object System.Drawing.Point(140, 23)
+$txtTunnelName.Size = New-Object System.Drawing.Size(250, 25)
+$txtTunnelName.Text = "tunnel-001"
+$groupNewTunnel.Controls.Add($txtTunnelName)
+
+$lblPeerAddress = New-Object System.Windows.Forms.Label
+$lblPeerAddress.Location = New-Object System.Drawing.Point(10, 55)
+$lblPeerAddress.Size = New-Object System.Drawing.Size(120, 20)
+$lblPeerAddress.Text = "Peer Address:"
+$groupNewTunnel.Controls.Add($lblPeerAddress)
+
+$txtPeerAddress = New-Object System.Windows.Forms.TextBox
+$txtPeerAddress.Location = New-Object System.Drawing.Point(140, 53)
+$txtPeerAddress.Size = New-Object System.Drawing.Size(250, 25)
+$txtPeerAddress.Text = "10.221.108.1"
+$groupNewTunnel.Controls.Add($txtPeerAddress)
+
+$lblPeerPort = New-Object System.Windows.Forms.Label
+$lblPeerPort.Location = New-Object System.Drawing.Point(400, 55)
+$lblPeerPort.Size = New-Object System.Drawing.Size(80, 20)
+$lblPeerPort.Text = "Port:"
+$groupNewTunnel.Controls.Add($lblPeerPort)
+
+$txtPeerPort = New-Object System.Windows.Forms.TextBox
+$txtPeerPort.Location = New-Object System.Drawing.Point(480, 53)
+$txtPeerPort.Size = New-Object System.Drawing.Size(100, 25)
+$txtPeerPort.Text = "5500"
+$groupNewTunnel.Controls.Add($txtPeerPort)
+
+$lblVirtualIP = New-Object System.Windows.Forms.Label
+$lblVirtualIP.Location = New-Object System.Drawing.Point(10, 85)
+$lblVirtualIP.Size = New-Object System.Drawing.Size(120, 20)
+$lblVirtualIP.Text = "Local Virtual IP:"
+$groupNewTunnel.Controls.Add($lblVirtualIP)
+
+$txtVirtualIP = New-Object System.Windows.Forms.TextBox
+$txtVirtualIP.Location = New-Object System.Drawing.Point(140, 83)
+$txtVirtualIP.Size = New-Object System.Drawing.Size(250, 25)
+$txtVirtualIP.Text = "10.255.0.5"
+$groupNewTunnel.Controls.Add($txtVirtualIP)
+
+$lblPeerVirtualIP = New-Object System.Windows.Forms.Label
+$lblPeerVirtualIP.Location = New-Object System.Drawing.Point(400, 85)
+$lblPeerVirtualIP.Size = New-Object System.Drawing.Size(80, 20)
+$lblPeerVirtualIP.Text = "Peer IP:"
+$groupNewTunnel.Controls.Add($lblPeerVirtualIP)
+
+$txtPeerVirtualIP = New-Object System.Windows.Forms.TextBox
+$txtPeerVirtualIP.Location = New-Object System.Drawing.Point(480, 83)
+$txtPeerVirtualIP.Size = New-Object System.Drawing.Size(100, 25)
+$txtPeerVirtualIP.Text = "10.255.0.6"
+$groupNewTunnel.Controls.Add($txtPeerVirtualIP)
+
+# Route all traffic checkbox
+$chkRouteAllTraffic = New-Object System.Windows.Forms.CheckBox
+$chkRouteAllTraffic.Location = New-Object System.Drawing.Point(25, 115)
+$chkRouteAllTraffic.Size = New-Object System.Drawing.Size(250, 25)
+$chkRouteAllTraffic.Text = "Route all internet traffic through tunnel"
+$chkRouteAllTraffic.Checked = $false
+$groupNewTunnel.Controls.Add($chkRouteAllTraffic)
+
+$btnStartCustomTunnel = New-Object System.Windows.Forms.Button
+$btnStartCustomTunnel.Location = New-Object System.Drawing.Point(140, 145)
+$btnStartCustomTunnel.Size = New-Object System.Drawing.Size(120, 40)
+$btnStartCustomTunnel.Text = "Start Tunnel"
+$btnStartCustomTunnel.BackColor = [System.Drawing.Color]::Green
+$btnStartCustomTunnel.ForeColor = [System.Drawing.Color]::White
+$btnStartCustomTunnel.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+$groupNewTunnel.Controls.Add($btnStartCustomTunnel)
+
+$btnStopCustomTunnel = New-Object System.Windows.Forms.Button
+$btnStopCustomTunnel.Location = New-Object System.Drawing.Point(270, 145)
+$btnStopCustomTunnel.Size = New-Object System.Drawing.Size(120, 40)
+$btnStopCustomTunnel.Text = "Stop Tunnel"
+$btnStopCustomTunnel.BackColor = [System.Drawing.Color]::Red
+$btnStopCustomTunnel.ForeColor = [System.Drawing.Color]::White
+$btnStopCustomTunnel.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+$groupNewTunnel.Controls.Add($btnStopCustomTunnel)
+
+$groupCustomTunnelList = New-Object System.Windows.Forms.GroupBox
+$groupCustomTunnelList.Location = New-Object System.Drawing.Point(10, 200)
+$groupCustomTunnelList.Size = New-Object System.Drawing.Size(830, 390)
+$groupCustomTunnelList.Text = "Active Custom Tunnels"
+$tabCustom.Controls.Add($groupCustomTunnelList)
+
+$listCustomTunnels = New-Object System.Windows.Forms.ListView
+$listCustomTunnels.Location = New-Object System.Drawing.Point(10, 20)
+$listCustomTunnels.Size = New-Object System.Drawing.Size(810, 320)
+$listCustomTunnels.View = [System.Windows.Forms.View]::Details
+$listCustomTunnels.FullRowSelect = $true
+$listCustomTunnels.GridLines = $true
+$listCustomTunnels.Columns.Add("Name", 150) | Out-Null
+$listCustomTunnels.Columns.Add("Peer", 150) | Out-Null
+$listCustomTunnels.Columns.Add("Virtual IPs", 180) | Out-Null
+$listCustomTunnels.Columns.Add("Status", 100) | Out-Null
+$listCustomTunnels.Columns.Add("Bytes In", 100) | Out-Null
+$listCustomTunnels.Columns.Add("Bytes Out", 100) | Out-Null
+$groupCustomTunnelList.Controls.Add($listCustomTunnels)
+
+$lblCustomTunnelInfo = New-Object System.Windows.Forms.Label
+$lblCustomTunnelInfo.Location = New-Object System.Drawing.Point(10, 350)
+$lblCustomTunnelInfo.Size = New-Object System.Drawing.Size(810, 30)
+$lblCustomTunnelInfo.Text = "Custom tunnels use Wintun virtual adapter with UDP encapsulation"
+$lblCustomTunnelInfo.ForeColor = [System.Drawing.Color]::Gray
+$groupCustomTunnelList.Controls.Add($lblCustomTunnelInfo)
+
+# ============== TAB 5: DIAGNOSTICS ==============
 $tabDiag = New-Object System.Windows.Forms.TabPage
 $tabDiag.Text = "Diagnostics"
 $tabDiag.BackColor = [System.Drawing.Color]::White
@@ -389,6 +525,289 @@ function Write-Log {
     $txtLogs.AppendText($logEntry + "`r`n")
     $txtLogs.SelectionStart = $txtLogs.TextLength
     $txtLogs.ScrollToCaret()
+}
+
+function Start-CustomTunnel {
+    param(
+        [string]$Name,
+        [string]$PeerAddress,
+        [int]$PeerPort,
+        [string]$LocalVIP,
+        [string]$PeerVIP,
+        [int]$RouteMetric = 10
+    )
+    
+    try {
+        Write-Log "[TUNNEL] Starting custom tunnel: $Name -> ${PeerAddress}:${PeerPort} (metric: $RouteMetric)"
+        
+        # Create Python script to start tunnel
+        $scriptPath = Join-Path $PSScriptRoot "start_tunnel_$Name.py"
+        
+        $pythonScript = @"
+import os
+import sys
+import time
+import logging
+import requests
+import json
+from datetime import datetime
+
+# Fix Windows console encoding
+if sys.platform == 'win32':
+    import io
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8', errors='replace')
+
+# Configure logging
+log_file = os.path.join(os.path.dirname(__file__), 'tunnel_$Name.log')
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler(log_file),
+        logging.StreamHandler()
+    ]
+)
+
+# Add project root to path
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+
+from common.models import (
+    TunnelConfig, ConnectionType, PeerConfig, LocalConfig,
+    IKEProposal, ESPProposal, TrafficSelector, NetworkSubnet,
+    AuthMethod, EncryptionAlgorithm, IntegrityAlgorithm, DHGroup
+)
+from wfp_manager import WFPManager
+from policy_manager import WindowsPolicyManager
+from tunnel_manager import WindowsTunnelManager
+
+WINTUN_DLL_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'wintun.dll'))
+
+print('=' * 60)
+print('Creating tunnel $Name to ${PeerAddress}:${PeerPort}')
+print('=' * 60)
+
+# Initialize managers
+print('[1/4] Initializing WFP manager...')
+wfp = WFPManager()
+wfp.initialize()
+
+print('[2/4] Initializing policy manager...')
+policy_mgr = WindowsPolicyManager(wfp)
+policy_mgr.initialize()
+
+print('[3/4] Initializing tunnel manager...')
+tunnel_mgr = WindowsTunnelManager(
+    wfp_manager=wfp,
+    policy_manager=policy_mgr,
+    wintun_dll_path=WINTUN_DLL_PATH
+)
+
+if not tunnel_mgr.initialize():
+    print('ERROR: Failed to initialize tunnel manager')
+    sys.exit(1)
+
+# Create tunnel config
+tunnel = TunnelConfig(
+    id='$Name',
+    name='Custom Tunnel $Name',
+    type=ConnectionType.HOST_TO_HOST,
+    local=LocalConfig(
+        identifier='windows-client',
+        address='0.0.0.0',
+        port=$PeerPort,
+        nat_t_port=$PeerPort
+    ),
+    peer=PeerConfig(
+        identifier='peer-${PeerAddress}',
+        address='$PeerAddress',
+        port=$PeerPort,
+        nat_t_port=$PeerPort,
+        auth_method=AuthMethod.PSK,
+        psk='test-shared-secret-123'
+    ),
+    ike_proposal=IKEProposal(
+        encryption=EncryptionAlgorithm.AES_256_GCM,
+        integrity=IntegrityAlgorithm.SHA256,
+        dh_group=DHGroup.DH19,
+        lifetime=28800
+    ),
+    esp_proposal=ESPProposal(
+        encryption=EncryptionAlgorithm.AES_256_GCM,
+        integrity=IntegrityAlgorithm.SHA256,
+        lifetime=3600
+    ),
+    traffic_selectors=[
+        TrafficSelector(
+            local_subnets=[NetworkSubnet.from_cidr('0.0.0.0/0')],
+            remote_subnets=[NetworkSubnet.from_cidr('0.0.0.0/0')],
+            protocol='any'
+        )
+    ],
+    enabled=True
+)
+
+print('[4/4] Creating tunnel to ${PeerAddress}...')
+result = tunnel_mgr.add_tunnel(tunnel, route_metric=$RouteMetric)
+
+if result:
+    print('Tunnel created successfully!')
+    print('Status: UP')
+    print('=' * 60)
+    
+    # Dashboard configuration
+    dashboard_url = 'http://${PeerAddress}:8443/api/v1/tunnels/stats'
+    start_time = datetime.utcnow()
+    
+    # Keep running and show stats
+    try:
+        while True:
+            time.sleep(5)
+            tunnels = tunnel_mgr.list_tunnels()
+            for t in tunnels:
+                if t['id'] == '$Name':
+                    bytes_in = t['bytes_in']
+                    bytes_out = t['bytes_out']
+                    print(f'Stats - Bytes In: {bytes_in}, Bytes Out: {bytes_out}')
+                    
+                    # Send stats to dashboard
+                    try:
+                        uptime = int((datetime.utcnow() - start_time).total_seconds())
+                        payload = {
+                            'tunnel_id': '$Name',
+                            'name': 'Custom Tunnel $Name',
+                            'status': 'UP',
+                            'peer_address': '${PeerAddress}',
+                            'peer_port': ${PeerPort},
+                            'local_vip': '$LocalVIP',
+                            'peer_vip': '$PeerVIP',
+                            'bytes_in': bytes_in,
+                            'bytes_out': bytes_out,
+                            'uptime_seconds': uptime
+                        }
+                        requests.post(dashboard_url, json=payload, timeout=2, verify=False)
+                    except Exception as e:
+                        pass  # Silently ignore dashboard errors
+    except KeyboardInterrupt:
+        print('Stopping tunnel...')
+else:
+    print('ERROR: Failed to create tunnel')
+    sys.exit(1)
+"@
+        
+        $pythonScript | Out-File -FilePath $scriptPath -Encoding UTF8
+        
+        # Start process with elevated privileges (inherits from parent)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = "python"
+        $psi.Arguments = "`"$scriptPath`""
+        $psi.WorkingDirectory = $PSScriptRoot
+        $psi.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Minimized
+        $psi.UseShellExecute = $true  # Required to inherit admin privileges
+        
+        $process = [System.Diagnostics.Process]::Start($psi)
+        
+        $Script:TunnelProcesses[$Name] = $process
+        $Script:CustomTunnels[$Name] = @{
+            PeerAddress = $PeerAddress
+            PeerPort = $PeerPort
+            LocalVIP = $LocalVIP
+            PeerVIP = $PeerVIP
+            Status = "UP"
+            BytesIn = 0
+            BytesOut = 0
+            StartTime = Get-Date
+        }
+        
+        Write-Log "[OK] Custom tunnel started: $Name (PID: $($process.Id))"
+        Refresh-CustomTunnelList
+        
+        [System.Windows.Forms.MessageBox]::Show(
+            "Tunnel '$Name' started successfully!`n`nPeer: ${PeerAddress}:${PeerPort}`nVirtual IPs: $LocalVIP <-> $PeerVIP",
+            "Success",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Information
+        )
+    } catch {
+        Write-Log "[ERROR] Failed to start tunnel: $($_.Exception.Message)"
+        [System.Windows.Forms.MessageBox]::Show(
+            "Failed to start tunnel: $($_.Exception.Message)",
+            "Error",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Error
+        )
+    }
+}
+
+function Stop-CustomTunnel {
+    param([string]$Name)
+    
+    try {
+        Write-Log "[TUNNEL] Stopping custom tunnel: $Name"
+        
+        if ($Script:TunnelProcesses.ContainsKey($Name)) {
+            $process = $Script:TunnelProcesses[$Name]
+            
+            if (-not $process.HasExited) {
+                $process.Kill()
+                $process.WaitForExit(5000)
+            }
+            
+            $Script:TunnelProcesses.Remove($Name)
+            $Script:CustomTunnels.Remove($Name)
+            
+            # Clean up script file
+            $scriptPath = Join-Path $PSScriptRoot "start_tunnel_$Name.py"
+            if (Test-Path $scriptPath) {
+                Remove-Item $scriptPath -Force
+            }
+            
+            Write-Log "[OK] Custom tunnel stopped: $Name"
+            Refresh-CustomTunnelList
+            
+            [System.Windows.Forms.MessageBox]::Show(
+                "Tunnel '$Name' stopped",
+                "Success",
+                [System.Windows.Forms.MessageBoxButtons]::OK,
+                [System.Windows.Forms.MessageBoxIcon]::Information
+            )
+        } else {
+            Write-Log "[WARN] Tunnel not found: $Name"
+        }
+    } catch {
+        Write-Log "[ERROR] Failed to stop tunnel: $($_.Exception.Message)"
+    }
+}
+
+function Refresh-CustomTunnelList {
+    $listCustomTunnels.Items.Clear()
+    
+    foreach ($tunnelName in $Script:CustomTunnels.Keys) {
+        $tunnel = $Script:CustomTunnels[$tunnelName]
+        
+        $item = New-Object System.Windows.Forms.ListViewItem($tunnelName)
+        $item.SubItems.Add("$($tunnel.PeerAddress):$($tunnel.PeerPort)") | Out-Null
+        $item.SubItems.Add("$($tunnel.LocalVIP) <-> $($tunnel.PeerVIP)") | Out-Null
+        
+        # Check if process is still running
+        if ($Script:TunnelProcesses.ContainsKey($tunnelName)) {
+            $process = $Script:TunnelProcesses[$tunnelName]
+            if ($process.HasExited) {
+                $item.SubItems.Add("DOWN") | Out-Null
+                $item.ForeColor = [System.Drawing.Color]::Red
+            } else {
+                $item.SubItems.Add("UP") | Out-Null
+                $item.ForeColor = [System.Drawing.Color]::Green
+            }
+        } else {
+            $item.SubItems.Add("UNKNOWN") | Out-Null
+        }
+        
+        $item.SubItems.Add("$($tunnel.BytesIn)") | Out-Null
+        $item.SubItems.Add("$($tunnel.BytesOut)") | Out-Null
+        
+        $listCustomTunnels.Items.Add($item) | Out-Null
+    }
 }
 
 function Refresh-TunnelList {
@@ -747,15 +1166,16 @@ function Connect-SelectedTunnel {
             Write-Log "[OK] Successfully connected to $tunnelName"
             Report-Status "CONNECTED"
             Sync-Tunnel-Status $tunnelName $vpn.ServerAddress "ESTABLISHED"
-            [System.Windows.Forms.MessageBox]::Show("Connected to $tunnelName!", "Success", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+            [System.Windows.Forms.MessageBox]::Show("Connected to $tunnelName", "Success", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
         } else {
-            Write-Log "[INFO] Connection attempt completed for $tunnelName"
+            Write-Log "[ERROR] Failed to connect to $tunnelName"
+            [System.Windows.Forms.MessageBox]::Show("Failed to connect to $tunnelName`n$result", "Connection Failed", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
         }
-        
-        Refresh-TunnelList
     } catch {
-        Write-Log "[ERROR] Failed to connect: $($_.Exception.Message)"
-        [System.Windows.Forms.MessageBox]::Show("Failed to connect: $($_.Exception.Message)", "Error", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        Write-Log "[ERROR] Error connecting to tunnel: $_"
+        [System.Windows.Forms.MessageBox]::Show("Error connecting to tunnel: $_", "Error", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+    } finally {
+        Refresh-TunnelList
     }
 }
 
@@ -768,174 +1188,136 @@ function Disconnect-SelectedTunnel {
     $tunnelName = $listTunnels.SelectedItems[0].Text
     
     try {
-        Write-Log "[DISCONNECT] Disconnecting from tunnel: $tunnelName"
-        
-        # Get server address before disconnecting (for reporting)
-        $vpnBefore = Get-VpnConnection -Name $tunnelName -ErrorAction SilentlyContinue
-        $serverAddress = if ($vpnBefore) { $vpnBefore.ServerAddress } else { "" }
-
-        # Use & operator to properly invoke external command
+        Write-Log "[DISCONNECT] Disconnecting tunnel: $tunnelName"
         $result = & rasdial $tunnelName /disconnect 2>&1
-        
         Start-Sleep -Seconds 1
-        Refresh-TunnelList
-        
-        # Check if disconnected
-        $vpn = Get-VpnConnection -Name $tunnelName -ErrorAction SilentlyContinue
-        if ($vpn -and $vpn.ConnectionStatus -eq "Disconnected") {
-            Write-Log "[OK] Disconnected from $tunnelName"
-            Report-Status "DISCONNECTED"
-            if ($serverAddress) {
-                Sync-Tunnel-Status $tunnelName $serverAddress "DISCONNECTED"
-            }
-            [System.Windows.Forms.MessageBox]::Show("Disconnected from $tunnelName", "Success", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
-        } else {
-            Write-Log "[INFO] Disconnect attempt completed for $tunnelName"
-        }
+        Write-Log "[OK] Disconnected from $tunnelName"
+        Report-Status "DISCONNECTED"
+        [System.Windows.Forms.MessageBox]::Show("Disconnected from $tunnelName", "Success", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
     } catch {
-        Write-Log "[ERROR] Failed to disconnect: $($_.Exception.Message)"
-        [System.Windows.Forms.MessageBox]::Show("Failed to disconnect: $($_.Exception.Message)", "Error", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        Write-Log "[ERROR] Error disconnecting tunnel: $_"
+        [System.Windows.Forms.MessageBox]::Show("Error disconnecting tunnel: $_", "Error", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+    } finally {
+        Refresh-TunnelList
     }
 }
 
 function Test-Ping {
-    $target = $txtPingTarget.Text
-    if ([string]::IsNullOrWhiteSpace($target)) {
-        $lblPingResult.Text = "Result: Please enter a target host"
-        $lblPingResult.ForeColor = [System.Drawing.Color]::Red
+    if ($listTunnels.SelectedItems.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show("Please select a tunnel to ping", "No Selection", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
         return
     }
     
-    Write-Log "[PING] Pinging $target..."
-    $lblPingResult.Text = "Result: Testing..."
-    $lblPingResult.ForeColor = [System.Drawing.Color]::Orange
+    $tunnelName = $listTunnels.SelectedItems[0].Text
+    $vpn = Get-VpnConnection -Name $tunnelName -ErrorAction SilentlyContinue
     
-    try {
-        $ping = Test-Connection -ComputerName $target -Count 4 -ErrorAction Stop
-        $avg = ($ping | Measure-Object -Property ResponseTime -Average).Average
-        $lblPingResult.Text = "Result: Success! Avg: $avg ms"
-        $lblPingResult.ForeColor = [System.Drawing.Color]::Green
-        Write-Log "[OK] Ping successful: $target (Avg: $avg ms)"
-    } catch {
-        $lblPingResult.Text = "Result: Failed - $($_.Exception.Message)"
-        $lblPingResult.ForeColor = [System.Drawing.Color]::Red
-        Write-Log "[ERROR] Ping failed: $target"
+    if (-not $vpn) {
+        [System.Windows.Forms.MessageBox]::Show("Tunnel not found", "Error", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        return
+    }
+    
+    Write-Log "[PING] Testing connectivity to $($vpn.ServerAddress)"
+    $pingResult = Test-Connection -ComputerName $vpn.ServerAddress -Count 4 -ErrorAction SilentlyContinue
+    
+    if ($pingResult) {
+        $avgTime = ($pingResult | Measure-Object -Property ResponseTime -Average).Average
+        $message = "Ping successful to $($vpn.ServerAddress)`nAverage response time: $([math]::Round($avgTime, 2)) ms"
+        [System.Windows.Forms.MessageBox]::Show($message, "Ping Result", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
+    } else {
+        [System.Windows.Forms.MessageBox]::Show("Ping failed to $($vpn.ServerAddress)", "Ping Result", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
     }
 }
 
 function Run-Traceroute {
-    $target = $txtPingTarget.Text
-    if ([string]::IsNullOrWhiteSpace($target)) {
-        $lblPingResult.Text = "Result: Please enter a target host"
-        $lblPingResult.ForeColor = [System.Drawing.Color]::Red
+    if ($listTunnels.SelectedItems.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show("Please select a tunnel for traceroute", "No Selection", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
         return
     }
     
-    Write-Log "[TRACE] Running traceroute to $target..."
-    $lblPingResult.Text = "Result: Running traceroute (please wait)..."
-    $lblPingResult.ForeColor = [System.Drawing.Color]::Orange
-    [System.Windows.Forms.Application]::DoEvents()
+    $tunnelName = $listTunnels.SelectedItems[0].Text
+    $vpn = Get-VpnConnection -Name $tunnelName -ErrorAction SilentlyContinue
     
-    try {
-        # -d = no DNS lookup, -h 5 = max 5 hops, -w 500 = 500ms timeout per hop
-        $result = & tracert -d -h 5 -w 500 $target 2>&1
-        $output = "`r`n=== Traceroute to $target ===`r`n`r`n"
-        $output += ($result -join "`r`n")
-        $txtIPsecStatus.Text = $output
-        $lblPingResult.Text = "Result: Traceroute complete - see output below"
-        $lblPingResult.ForeColor = [System.Drawing.Color]::Green
-        Write-Log "[OK] Traceroute completed to $target"
-    } catch {
-        $txtIPsecStatus.Text = "Traceroute failed: $($_.Exception.Message)"
-        $lblPingResult.Text = "Result: Traceroute failed"
-        $lblPingResult.ForeColor = [System.Drawing.Color]::Red
-        Write-Log "[ERROR] Traceroute failed: $($_.Exception.Message)"
+    if (-not $vpn) {
+        [System.Windows.Forms.MessageBox]::Show("Tunnel not found", "Error", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Error)
+        return
     }
+    
+    Write-Log "[TRACEROUTE] Running traceroute to $($vpn.ServerAddress)"
+    $trace = & tracert -d -h 5 $vpn.ServerAddress 2>&1
+    [System.Windows.Forms.MessageBox]::Show($trace -join "`n", "Traceroute Result", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
 }
 
 function Check-IPsecStatus {
-    Write-Log "[CHECK] Checking IPsec/VPN status..."
-    try {
-        $output = ""
-        
-        # VPN Connection Status (IKEv2)
-        $output += "=== VPN Connections (IKEv2/IPsec) ===`r`n`r`n"
-        $vpnConnections = @(Get-VpnConnection -ErrorAction SilentlyContinue)
-        
-        if ($vpnConnections -and $vpnConnections.Count -gt 0) {
-            foreach ($vpn in $vpnConnections) {
-                $output += "Name: $($vpn.Name)`r`n"
-                $output += "  Server: $($vpn.ServerAddress)`r`n"
-                $output += "  Status: $($vpn.ConnectionStatus)`r`n"
-                $output += "  Protocol: $($vpn.TunnelingProtocol)`r`n"
-                $output += "  Auth: $($vpn.AuthenticationMethod -join ', ')`r`n"
-                $output += "  Encryption: $($vpn.EncryptionLevel)`r`n"
-                $output += "`r`n"
-            }
-        } else {
-            $output += "No VPN connections configured`r`n"
-        }
-        
-        # Active RAS Connections
-        $output += "`r`n=== Active RAS Connections ===`r`n`r`n"
-        try {
-            $rasConnections = & rasdial 2>&1
-            $output += ($rasConnections -join "`r`n") + "`r`n"
-        } catch {
-            $output += "No active RAS connections`r`n"
-        }
-        
-        # Native IPsec Policies (WFP)
-        $output += "`r`n=== Native IPsec Main Mode SAs ===`r`n"
-        $policies = Get-NetIPsecMainModeSA -ErrorAction SilentlyContinue
-        if ($policies) {
-            $output += ($policies | Format-List | Out-String)
-        } else {
-            $output += "No Main Mode SAs (Native IPsec not in use)`r`n"
-        }
-        
-        $output += "`r`n=== Native IPsec Quick Mode SAs ===`r`n"
-        $quickMode = Get-NetIPsecQuickModeSA -ErrorAction SilentlyContinue
-        if ($quickMode) {
-            $output += ($quickMode | Format-List | Out-String)
-        } else {
-            $output += "No Quick Mode SAs (Native IPsec not in use)`r`n"
-        }
-        
-        # IPsec Driver Statistics
-        $output += "`r`n=== Network Interface Statistics ===`r`n"
-        try {
-            $vpnInterface = Get-NetAdapter | Where-Object { $_.InterfaceDescription -like "*VPN*" -or $_.Name -like "*VPN*" } | Select-Object -First 1
-            if ($vpnInterface) {
-                $stats = Get-NetAdapterStatistics -Name $vpnInterface.Name -ErrorAction SilentlyContinue
-                if ($stats) {
-                    $output += "Interface: $($vpnInterface.Name)`r`n"
-                    $output += "  Bytes Received: $($stats.ReceivedBytes)`r`n"
-                    $output += "  Bytes Sent: $($stats.SentBytes)`r`n"
-                    $output += "  Packets Received: $($stats.ReceivedUnicastPackets)`r`n"
-                    $output += "  Packets Sent: $($stats.SentUnicastPackets)`r`n"
-                }
-            } else {
-                $output += "No active VPN interface found`r`n"
-            }
-        } catch {
-            $output += "Unable to retrieve interface statistics`r`n"
-        }
-        
-        $txtIPsecStatus.Text = $output
-        Write-Log "[OK] IPsec/VPN status retrieved"
-    } catch {
-        $txtIPsecStatus.Text = "Error: $($_.Exception.Message)"
-        Write-Log "[ERROR] Failed to get IPsec status: $($_.Exception.Message)"
+    Write-Log "[STATUS] Checking IPsec status"
+    
+    $vpnConnections = Get-VpnConnection -ErrorAction SilentlyContinue
+    $mainModeSAs = Get-NetIPsecMainModeSA -ErrorAction SilentlyContinue
+    
+    $status = "VPN Connections: $($vpnConnections.Count)`n"
+    $status += "IPsec Main Mode SAs: $($mainModeSAs.Count)`n`n"
+    
+    foreach ($vpn in $vpnConnections) {
+        $status += "Connection: $($vpn.Name)`n"
+        $status += "  Status: $($vpn.ConnectionStatus)`n"
+        $status += "  Server: $($vpn.ServerAddress)`n`n"
     }
+    
+    $netStats = Get-NetAdapter | Where-Object {$_.Status -eq "Up"} | Select-Object Name, LinkSpeed
+    $status += "Active Network Adapters:`n"
+    foreach ($adapter in $netStats) {
+        $status += "  $($adapter.Name): $($adapter.LinkSpeed)`n"
+    }
+    
+    [System.Windows.Forms.MessageBox]::Show($status, "IPsec Status", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
 }
 
 # ============== EVENT HANDLERS ==============
-
-$btnManualSync.Add_Click({ Sync-WithServer })
-$btnRefresh.Add_Click({ Refresh-TunnelList })
 $btnConnect.Add_Click({ Connect-SelectedTunnel })
 $btnDisconnect.Add_Click({ Disconnect-SelectedTunnel })
+
+$btnCreateTunnel.Add_Click({
+    $tabControl.SelectedTab = $tabCustom
+})
+
+$btnStartCustomTunnel.Add_Click({
+    $name = $txtTunnelName.Text
+    $peer = $txtPeerAddress.Text
+    $port = [int]$txtPeerPort.Text
+    $localVIP = $txtVirtualIP.Text
+    $peerVIP = $txtPeerVirtualIP.Text
+    $routeMetric = if ($chkRouteAllTraffic.Checked) { 0 } else { 10 }
+    
+    if ([string]::IsNullOrWhiteSpace($name) -or [string]::IsNullOrWhiteSpace($peer)) {
+        [System.Windows.Forms.MessageBox]::Show(
+            "Please fill in tunnel name and peer address",
+            "Missing Information",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Warning
+        )
+        return
+    }
+    
+    Start-CustomTunnel -Name $name -PeerAddress $peer -PeerPort $port -LocalVIP $localVIP -PeerVIP $peerVIP -RouteMetric $routeMetric
+})
+
+$btnStopCustomTunnel.Add_Click({
+    if ($listCustomTunnels.SelectedItems.Count -eq 0) {
+        [System.Windows.Forms.MessageBox]::Show(
+            "Please select a tunnel to stop",
+            "No Selection",
+            [System.Windows.Forms.MessageBoxButtons]::OK,
+            [System.Windows.Forms.MessageBoxIcon]::Warning
+        )
+        return
+    }
+    
+    $tunnelName = $listCustomTunnels.SelectedItems[0].Text
+    Stop-CustomTunnel -Name $tunnelName
+})
+
+# Other event handlers
+$btnManualSync.Add_Click({ Sync-WithServer })
+$btnRefresh.Add_Click({ Refresh-TunnelList })
 
 $btnClearLogs.Add_Click({ 
     $txtLogs.Clear()
@@ -971,6 +1353,7 @@ $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 5000 # 5 seconds
 $timer.Add_Tick({
     Refresh-TunnelList
+    Refresh-CustomTunnelList
     
     # Sync stats for connected tunnels
     $vpnConnections = Get-VpnConnection -ErrorAction SilentlyContinue
@@ -979,8 +1362,32 @@ $timer.Add_Tick({
             Sync-Tunnel-Status $vpn.Name $vpn.ServerAddress "ESTABLISHED"
         }
     }
+    
+    # Update uptime
+    $uptime = (Get-Date) - $Script:StartTime
+    $lblUptime.Text = "Agent Uptime: $([math]::Floor($uptime.TotalMinutes)) minutes"
 })
 $timer.Start()
+
+# Cleanup on exit
+$form.Add_FormClosing({
+    Write-Log "[STOP] Shutting down agent..."
+    
+    # Stop all custom tunnels
+    foreach ($tunnelName in $Script:TunnelProcesses.Keys) {
+        try {
+            $process = $Script:TunnelProcesses[$tunnelName]
+            if (-not $process.HasExited) {
+                Write-Log "[CLEANUP] Stopping tunnel: $tunnelName"
+                $process.Kill()
+            }
+        } catch {
+            Write-Log "[ERROR] Error stopping tunnel $tunnelName : $_"
+        }
+    }
+    
+    $timer.Stop()
+})
 
 # Initialize
 Write-Log "[START] Windows IPsec Agent UI Started"

@@ -264,12 +264,13 @@ class WindowsTunnelManager:
             established_time=existing.established_time if existing else None
         )
     
-    def add_tunnel(self, tunnel: TunnelConfig) -> bool:
+    def add_tunnel(self, tunnel: TunnelConfig, route_metric: int = 10) -> bool:
         """
         Add and establish a tunnel.
         
         Args:
             tunnel: Tunnel configuration
+            route_metric: Metric for routes (lower = higher priority, 0 = highest)
         
         Returns:
             True if successful
@@ -295,7 +296,7 @@ class WindowsTunnelManager:
                             if not self.route_manager.add_route_cidr(
                                 str(remote_subnet),
                                 peer_ip,  # Route through peer's virtual IP
-                                metric=10
+                                metric=route_metric
                             ):
                                 logger.warning(f"Failed to add route for {remote_subnet}")
                     

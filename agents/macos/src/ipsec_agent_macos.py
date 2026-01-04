@@ -10,8 +10,10 @@ import json
 import time
 import logging
 import subprocess
-import requests
 import socket
+import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 # Configuration
@@ -115,61 +117,106 @@ class MacOSIPsecAgent:
         system_info['agent_version'] = '1.0.0'
         system_info['name'] = system_info['hostname']
         
-        try:
-            response = requests.post(
-                f'{self.server_url}/api/v1/devices',
-                json=system_info,
-                timeout=10
-            )
-            
-            if response.status_code in (200, 201):
-                data = response.json()
-                device = data.get('device', {})
-                self.device_id = device.get('id') or data.get('id')
-                
-                if self.device_id:
-                    self.config['device_id'] = self.device_id
-                    self.save_config(self.config)
-                    logger.info(f"Device registered successfully: {self.device_id}")
-                    logger.info(f"System info: {system_info}")
-                    return True
-                else:
-                    logger.error("No device ID in response")
-                    return False
-            else:
-                logger.error(f"Failed to register device: {response.status_code}")
-                logger.error(f"Response: {response.text}")
-                return False
-                
-        except Exception as e:
-            logger.error(f"Registration error: {e}")
+        status_code, data, raw_text = self._http_json(
+            method='POST',
+            url=f'{self.server_url}/api/v1/devices',
+            json_body=system_info,
+            timeout=10,
+        )
+
+        if status_code in (200, 201) and isinstance(data, dict):
+            device = data.get('device', {}) if isinstance(data.get('device', {}), dict) else {}
+            self.device_id = device.get('id') or data.get('id')
+
+            if self.device_id:
+                self.config['device_id'] = self.device_id
+                self.save_config(self.config)
+                logger.info(f"Device registered successfully: {self.device_id}")
+                logger.info(f"System info: {system_info}")
+                return True
+
+            logger.error("No device ID in response")
+            logger.error(f"Response: {raw_text}")
             return False
+
+        logger.error(f"Failed to register device: {status_code}")
+        if raw_text:
+            logger.error(f"Response: {raw_text}")
+        return False
     
     def fetch_tunnels(self):
         """Fetch tunnel configurations from server."""
         if not self.device_id:
             logger.warning("No device ID, cannot fetch tunnels")
             return []
-            
-        try:
-            response = requests.get(
-                f'{self.server_url}/api/v1/tunnels',
-                params={'device_id': self.device_id},
-                timeout=10
-            )
-            
-            if response.status_code == 200:
-                data = response.json()
-                tunnels = data.get('tunnels', [])
+
+        status_code, data, raw_text = self._http_json(
+            method='GET',
+            url=f'{self.server_url}/api/v1/tunnels',
+            params={'device_id': self.device_id},
+            timeout=10,
+        )
+
+        if status_code == 200 and isinstance(data, dict):
+            tunnels = data.get('tunnels', [])
+            if isinstance(tunnels, list):
                 logger.info(f"Fetched {len(tunnels)} tunnel(s) from server")
                 return tunnels
-            else:
-                logger.error(f"Failed to fetch tunnels: {response.status_code}")
-                return []
-                
-        except Exception as e:
-            logger.error(f"Error fetching tunnels: {e}")
+            logger.error("Invalid tunnels payload (not a list)")
+            logger.error(f"Response: {raw_text}")
             return []
+
+        logger.error(f"Failed to fetch tunnels: {status_code}")
+        if raw_text:
+            logger.error(f"Response: {raw_text}")
+        return []
+
+    def _http_json(self, method, url, json_body=None, params=None, timeout=10):
+        """Perform an HTTP request and return (status_code, json_or_none, raw_text)."""
+        try:
+            if params:
+                query = urllib.parse.urlencode(params)
+                sep = '&' if urllib.parse.urlsplit(url).query else '?'
+                url = f"{url}{sep}{query}"
+
+            headers = {
+                'Accept': 'application/json',
+            }
+
+            data_bytes = None
+            if json_body is not None:
+                headers['Content-Type'] = 'application/json'
+                data_bytes = json.dumps(json_body).encode('utf-8')
+
+            req = urllib.request.Request(url=url, data=data_bytes, method=method, headers=headers)
+
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status_code = getattr(resp, 'status', 200)
+                raw = resp.read().decode('utf-8', errors='replace')
+                try:
+                    return status_code, json.loads(raw) if raw else None, raw
+                except Exception:
+                    return status_code, None, raw
+
+        except urllib.error.HTTPError as e:
+            raw = ''
+            try:
+                raw = e.read().decode('utf-8', errors='replace')
+            except Exception:
+                pass
+            try:
+                data = json.loads(raw) if raw else None
+            except Exception:
+                data = None
+            return e.code, data, raw
+        except Exception as e:
+            logger.error(f"HTTP error: {e}")
+            return 0, None, None
+
+    def _ipsec_cmd(self):
+        if os.geteuid() == 0:
+            return [IPSEC_BIN]
+        return ['sudo', IPSEC_BIN]
     
     def configure_strongswan(self, tunnels):
         """Generate strongSwan configuration."""
@@ -193,11 +240,13 @@ class MacOSIPsecAgent:
                 continue
                 
             conn_name = tunnel['name'].replace(' ', '-').replace('_', '-')
+            local_ip = tunnel.get('local_address', '0.0.0.0')
+            remote_ip = tunnel.get('remote_gateway', '0.0.0.0')
             
             conf_lines.extend([
                 f"conn {conn_name}",
-                f"    left={tunnel.get('local_address', '0.0.0.0')}",
-                f"    right={tunnel.get('remote_gateway', '0.0.0.0')}",
+                f"    left={local_ip}",
+                f"    right={remote_ip}",
             ])
             
             # Subnets
@@ -208,10 +257,26 @@ class MacOSIPsecAgent:
             
             # IPsec mode
             mode = tunnel.get('ipsec_mode', 'esp-tunnel')
-            if 'tunnel' in mode:
+            is_tunnel_mode = 'tunnel' in mode
+            if is_tunnel_mode:
                 conf_lines.append("    type=tunnel")
             else:
                 conf_lines.append("    type=transport")
+
+            # Subnets / traffic selectors
+            # For IKEv2 tunnel mode, traffic selectors are required. If the server does not
+            # provide subnets, default to host /32 selectors so a host-to-host tunnel can form.
+            local_subnet = tunnel.get('local_subnet')
+            remote_subnet = tunnel.get('remote_subnet')
+            if local_subnet:
+                conf_lines.append(f"    leftsubnet={local_subnet}")
+            if remote_subnet:
+                conf_lines.append(f"    rightsubnet={remote_subnet}")
+
+            if is_tunnel_mode and not local_subnet and not remote_subnet:
+                if local_ip not in ('0.0.0.0', '127.0.0.1') and remote_ip not in ('0.0.0.0', '127.0.0.1'):
+                    conf_lines.append(f"    leftsubnet={local_ip}/32")
+                    conf_lines.append(f"    rightsubnet={remote_ip}/32")
             
             # Crypto
             enc = tunnel.get('encryption_algorithm', 'aes256')
@@ -239,23 +304,67 @@ class MacOSIPsecAgent:
             # Windows IPsec defaults may negotiate SHA1 for IKE even when QM is SHA256.
             # Provide a small set of compatible fallbacks and avoid strict "!".
             ike_proposals = [f"{enc_formatted}-{integ_formatted}-{dh_formatted}"]
-            esp_proposals = [f"{enc_formatted}-{integ_formatted}-{dh_formatted}"]
+
+            # For ESP, offer both PFS and non-PFS proposals for interop.
+            # Windows frequently defaults to no PFS unless explicitly configured.
+            esp_proposals = [
+                f"{enc_formatted}-{integ_formatted}",
+                f"{enc_formatted}-{integ_formatted}-{dh_formatted}",
+            ]
+
+            # De-duplicate while preserving order (strongSwan accepts comma-separated list)
+            def _dedupe(items):
+                seen = set()
+                out = []
+                for item in items:
+                    if item not in seen:
+                        out.append(item)
+                        seen.add(item)
+                return out
 
             if integ_formatted != 'sha1':
                 ike_proposals.append(f"{enc_formatted}-sha1-{dh_formatted}")
-                esp_proposals.append(f"{enc_formatted}-sha1-{dh_formatted}")
+                esp_proposals.extend([
+                    f"{enc_formatted}-sha1",
+                    f"{enc_formatted}-sha1-{dh_formatted}",
+                ])
 
             if enc_formatted == 'aes256':
                 ike_proposals.append(f"aes128-{integ_formatted}-{dh_formatted}")
-                esp_proposals.append(f"aes128-{integ_formatted}-{dh_formatted}")
+                esp_proposals.extend([
+                    f"aes128-{integ_formatted}",
+                    f"aes128-{integ_formatted}-{dh_formatted}",
+                ])
                 if integ_formatted != 'sha1':
                     ike_proposals.append(f"aes128-sha1-{dh_formatted}")
-                    esp_proposals.append(f"aes128-sha1-{dh_formatted}")
+                    esp_proposals.extend([
+                        "aes128-sha1",
+                        f"aes128-sha1-{dh_formatted}",
+                    ])
+
+            # Windows default Main Mode proposals are often DH2/AES128/SHA1 (and sometimes 3DES).
+            # Include them as fallbacks so we can interop even when Windows can't be configured
+            # to use DH14/AES256/SHA256 for IKE.
+            ike_proposals.extend([
+                "aes128-sha1-modp1024",
+                "aes256-sha1-modp1024",
+                "3des-sha1-modp1024",
+            ])
+
+            ike_proposals = _dedupe(ike_proposals)
+            esp_proposals = _dedupe(esp_proposals)
+
+            ike_version_raw = tunnel.get('ike_version', 2)
+            try:
+                ike_version_int = int(str(ike_version_raw).strip().lower().replace('ikev', ''))
+            except Exception:
+                ike_version_int = 2
+            keyexchange = 'ikev1' if ike_version_int == 1 else 'ikev2'
             
             conf_lines.extend([
                 f"    ike={','.join(ike_proposals)}",
                 f"    esp={','.join(esp_proposals)}",
-                "    keyexchange=ikev2",
+                f"    keyexchange={keyexchange}",
                 "    authby=secret",
                 "    auto=start",
                 "    dpdaction=restart",
@@ -274,18 +383,33 @@ class MacOSIPsecAgent:
         
         # Write configuration files
         try:
-            os.makedirs(os.path.dirname(IPSEC_CONF), exist_ok=True)
-            
-            with open(IPSEC_CONF, 'w') as f:
-                f.write('\n'.join(conf_lines))
-            
-            with open(IPSEC_SECRETS, 'w') as f:
-                f.write('\n'.join(secrets_lines))
-            
-            os.chmod(IPSEC_SECRETS, 0o600)
-            
+            conf_text = '\n'.join(conf_lines)
+            secrets_text = '\n'.join(secrets_lines)
+
+            target_pairs = [(IPSEC_CONF, IPSEC_SECRETS)]
+
+            # Also write to the alternate prefix so config is picked up regardless of
+            # whether strongSwan was installed under /opt/homebrew or /usr/local.
+            alt_etc_dir = '/usr/local/etc' if _ETC_DIR == '/opt/homebrew/etc' else '/opt/homebrew/etc'
+            alt_conf = f"{alt_etc_dir}/ipsec.conf"
+            alt_secrets = f"{alt_etc_dir}/ipsec.secrets"
+            if (alt_conf, alt_secrets) != (IPSEC_CONF, IPSEC_SECRETS):
+                target_pairs.append((alt_conf, alt_secrets))
+
+            for conf_path, secrets_path in target_pairs:
+                os.makedirs(os.path.dirname(conf_path), exist_ok=True)
+                with open(conf_path, 'w') as f:
+                    f.write(conf_text)
+
+                with open(secrets_path, 'w') as f:
+                    f.write(secrets_text)
+
+                os.chmod(secrets_path, 0o600)
+
             logger.info(f"✅ Configured {len(tunnels)} tunnel(s)")
             logger.info(f"Config written to: {IPSEC_CONF}")
+            if len(target_pairs) > 1:
+                logger.info(f"Config also written to: {alt_conf}")
             return True
             
         except Exception as e:
@@ -297,13 +421,13 @@ class MacOSIPsecAgent:
         try:
             # Stop strongSwan
             logger.info("Stopping IPsec...")
-            subprocess.run(['sudo', IPSEC_BIN, 'stop'], check=False, 
+            subprocess.run(self._ipsec_cmd() + ['stop'], check=False,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(2)
             
             # Start strongSwan
             logger.info("Starting IPsec...")
-            result = subprocess.run(['sudo', IPSEC_BIN, 'start'], 
+            result = subprocess.run(self._ipsec_cmd() + ['start'],
                                   capture_output=True, text=True)
             
             if result.returncode == 0:
@@ -322,7 +446,7 @@ class MacOSIPsecAgent:
         """Get status of all IPsec tunnels."""
         try:
             result = subprocess.run(
-                ['sudo', IPSEC_BIN, 'status'],
+                self._ipsec_cmd() + ['status'],
                 capture_output=True,
                 text=True,
                 timeout=5

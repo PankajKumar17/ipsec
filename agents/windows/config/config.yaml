@@ -7,7 +7,7 @@ server:
   api_version: "v1"
   verify_ssl: false
   ca_cert: ""
-  timeout: 30
+  timeout: 60
 
 # Agent settings
 agent:

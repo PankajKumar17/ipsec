@@ -494,6 +494,61 @@ class WindowsIPsecAgent:
         )
         
         try:
+            def _map_encryption(enc: str) -> str:
+                """Map server encryption names to agent enum values."""
+                if not enc:
+                    return 'aes256-gcm'
+                e = str(enc).strip().lower()
+                # Server/UI uses aes256/aes128/3des; strongSwan 'aes256' is AES-CBC.
+                if e in ('aes256', 'aes-256', 'aes_256'):
+                    return 'aes256-cbc'
+                if e in ('aes128', 'aes-128', 'aes_128'):
+                    return 'aes128-cbc'
+                if e in ('aes256gcm', 'aes-256-gcm', 'aes256-gcm'):
+                    return 'aes256-gcm'
+                if e in ('aes128gcm', 'aes-128-gcm', 'aes128-gcm'):
+                    return 'aes128-gcm'
+                if e in ('chacha20', 'chacha20poly1305', 'chacha20-poly1305'):
+                    return 'chacha20poly1305'
+                # Fallback to a safe supported default
+                return 'aes256-gcm'
+
+            def _map_integrity(integ: str) -> str:
+                if not integ:
+                    return 'sha256'
+                i = str(integ).strip().lower()
+                if i in ('sha256', 'sha-256'):
+                    return 'sha256'
+                if i in ('sha384', 'sha-384'):
+                    return 'sha384'
+                if i in ('sha512', 'sha-512'):
+                    return 'sha512'
+                if i in ('aes-xcbc', 'aesxcbc'):
+                    return 'aes-xcbc'
+                return 'sha256'
+
+            def _map_dh_group(dh) -> int:
+                """Map server DH group values to numeric group used by DHGroup enum."""
+                if dh is None:
+                    return 19
+                # Server may send strings like modp2048/group14 or an int.
+                if isinstance(dh, int):
+                    return dh
+                s = str(dh).strip().lower()
+                if s in ('modp2048', 'group14', 'dh14', '14'):
+                    return 14
+                if s in ('modp3072', 'group15', 'dh15', '15'):
+                    return 15
+                if s in ('modp4096', 'group16', 'dh16', '16'):
+                    return 16
+                if s in ('19', 'dh19', 'ecp256', 'ecp-256'):
+                    return 19
+                if s in ('20', 'dh20', 'ecp384', 'ecp-384'):
+                    return 20
+                if s in ('21', 'dh21', 'ecp521', 'ecp-521'):
+                    return 21
+                return 19
+
             # Build LocalConfig
             local_config = LocalConfig(
                 identifier=tunnel_data.get('local_id', ''),
@@ -503,6 +558,10 @@ class WindowsIPsecAgent:
             # Build PeerConfig
             auth_method_str = tunnel_data.get('auth_method', 'psk')
             auth_method = AuthMethod.PSK if auth_method_str == 'psk' else AuthMethod.CERTIFICATE
+
+            config = tunnel_data.get('config', {}) or {}
+            # Server sends PSK and crypto at top-level; support both.
+            psk_value = tunnel_data.get('psk') or config.get('psk')
             
             peer_config = PeerConfig(
                 identifier=tunnel_data.get('remote_id', ''),
@@ -510,24 +569,32 @@ class WindowsIPsecAgent:
                 port=500,
                 nat_t_port=4500,
                 auth_method=auth_method,
-                psk=tunnel_data.get('config', {}).get('psk'),
-                certificate_cn=tunnel_data.get('config', {}).get('certificate')
+                psk=psk_value,
+                certificate_cn=config.get('certificate')
             )
             
             # Build IKE Proposal
-            config = tunnel_data.get('config', {})
+            # Crypto/proposal mapping
+            enc_raw = tunnel_data.get('encryption_algorithm') or config.get('encryption')
+            integ_raw = tunnel_data.get('integrity_algorithm') or config.get('integrity')
+            dh_raw = tunnel_data.get('dh_group') or config.get('dh_group')
+
+            enc_value = _map_encryption(enc_raw)
+            integ_value = _map_integrity(integ_raw)
+            dh_value = _map_dh_group(dh_raw)
+
             ike_proposal = IKEProposal(
-                encryption=EncryptionAlgorithm(config.get('encryption', 'aes256-gcm')),
-                integrity=IntegrityAlgorithm(config.get('integrity', 'sha256')),
-                dh_group=DHGroup(config.get('dh_group', 19)),
+                encryption=EncryptionAlgorithm(enc_value),
+                integrity=IntegrityAlgorithm(integ_value),
+                dh_group=DHGroup(dh_value),
                 lifetime=config.get('lifetime', 86400)
             )
             
             # Build ESP Proposal
             esp_proposal = ESPProposal(
-                encryption=EncryptionAlgorithm(config.get('encryption', 'aes256-gcm')),
-                integrity=IntegrityAlgorithm(config.get('integrity', 'sha256')),
-                dh_group=DHGroup(config.get('dh_group', 19)),
+                encryption=EncryptionAlgorithm(enc_value),
+                integrity=IntegrityAlgorithm(integ_value),
+                dh_group=DHGroup(dh_value),
                 lifetime=config.get('esp_lifetime', 3600)
             )
             
