@@ -11,7 +11,7 @@ server:
     key_file: "/etc/ipsec/server-key.pem"
 
 database:
-  url: "postgresql://postgres:pineox5378@localhost:5432/ipsec_central"
+  url: "postgresql://postgres:pineox5378@localhost:5433/ipsec_central"
   pool_size: 10
   max_overflow: 20
   echo: false

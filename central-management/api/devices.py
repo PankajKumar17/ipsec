@@ -96,6 +96,115 @@ def self_register_device():
     }), 201
 
 
+@bp.route('/<device_id>/config', methods=['GET'])
+def get_device_config(device_id):
+    """
+    Get configuration for a specific device.
+    Used by agents to poll for updates.
+    """
+    from models.device import Device, OperatingSystem
+    from models.tunnel import Tunnel
+    from utils.config_generator import generate_linux_config, generate_linux_secrets, generate_windows_script
+    
+    device = Device.query.get(device_id)
+    if not device:
+        return jsonify({'status': 'error', 'message': 'Device not found'}), 404
+        
+    # Find all active tunnels for this device
+    tunnels = Tunnel.query.filter_by(device_id=device_id, is_active=True).all()
+    
+    config_text = ""
+    
+    if device.os_type and 'linux' in device.os_type.value:
+        connections = ""
+        secrets = ""
+        for t in tunnels:
+            ui_data = {
+                'tunnel_name': t.name,
+                'local_ip': t.local_address,
+                'remote_ip': t.remote_gateway,
+                'local_subnet': t.local_subnet,
+                'remote_subnet': t.remote_subnet,
+                'encryption_algo': t.encryption_algorithm,
+                'ipsec_mode': t.ipsec_mode.value if t.ipsec_mode else 'esp-tunnel',
+                'psk': t.psk
+            }
+            connections += generate_linux_config(ui_data)
+            secrets += generate_linux_secrets(ui_data)
+            
+        config_text = f"""connections {{
+{connections}
+}}
+
+secrets {{
+{secrets}
+}}
+"""
+    elif device.os_type == OperatingSystem.WINDOWS:
+        for t in tunnels:
+            ui_data = {
+                'tunnel_name': t.name,
+                'local_ip': t.local_address,
+                'remote_ip': t.remote_gateway,
+                'encryption_algo': t.encryption_algorithm,
+                'psk': t.psk
+            }
+            config_text += generate_windows_script(ui_data)
+            
+    return jsonify({
+        'status': 'success',
+        'device_id': device_id,
+        'config_text': config_text,
+        'timestamp': datetime.utcnow().isoformat()
+    })
+
+
+@bp.route('/status', methods=['POST'])
+def update_device_status():
+    """
+    Update device status and tunnel connectivity.
+    Called by agents to report "CONNECTED" or "DISCONNECTED".
+    """
+    from models.device import Device, DeviceStatus
+    from models.tunnel import Tunnel, TunnelState
+    
+    data = request.get_json()
+    if not data:
+        return jsonify({'status': 'error', 'message': 'No data provided'}), 400
+        
+    device_id = data.get('id')
+    status_str = data.get('status') # "CONNECTED" or "DISCONNECTED"
+    
+    if not device_id or not status_str:
+        return jsonify({'status': 'error', 'message': 'Missing id or status'}), 400
+        
+    device = Device.query.get(device_id)
+    if not device:
+        return jsonify({'status': 'error', 'message': 'Device not found'}), 404
+        
+    # Update device last seen
+    device.last_seen = datetime.utcnow()
+    device.status = DeviceStatus.ONLINE
+    
+    # Update tunnels
+    # Heuristic: If agent reports CONNECTED, mark all active tunnels for this device as ESTABLISHED
+    # If DISCONNECTED, mark as DISCONNECTED.
+    # In a more granular system, the agent would report per-tunnel status.
+    
+    tunnels = Tunnel.query.filter_by(device_id=device_id, is_active=True).all()
+    
+    new_state = TunnelState.ESTABLISHED if status_str == "CONNECTED" else TunnelState.DISCONNECTED
+    
+    for tunnel in tunnels:
+        tunnel.ike_state = new_state
+        tunnel.child_state = new_state
+        tunnel.last_status_update = datetime.utcnow()
+        
+    db.session.commit()
+    
+    return jsonify({'status': 'success'})
+
+
 def require_role(*roles):
     """Decorator to require specific roles."""
     from functools import wraps
