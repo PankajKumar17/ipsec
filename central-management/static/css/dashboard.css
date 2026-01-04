@@ -133,6 +133,8 @@ form button[type="submit"] { margin-top: 20px; width: 100%; }
     .topbar-stats { display: none; }
     .cards-grid, .metrics-grid, .action-buttons { grid-template-columns: 1fr; }
 }
+.topology-container ::-webkit-scrollbar { display: none; }
+.topology-container { scrollbar-width: none; -ms-overflow-style: none; }
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: var(--light); }
 ::-webkit-scrollbar-thumb { background: var(--primary-color); border-radius: 10px; }

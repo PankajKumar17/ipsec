@@ -12,6 +12,35 @@ import urllib.request
 import urllib.error
 import uuid
 
+def get_local_ip():
+    """Get the actual network IP address (not link-local)."""
+    try:
+        # Try to get IP by connecting to an external address (doesn't actually send data)
+        import socket
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        
+        # Filter out link-local addresses (169.254.x.x)
+        if not ip.startswith("169.254."):
+            return ip
+    except:
+        pass
+    
+    # Fallback: parse ip addr output
+    try:
+        result = subprocess.run(["ip", "addr"], capture_output=True, text=True)
+        for line in result.stdout.split('\n'):
+            if 'inet ' in line and 'scope global' in line:
+                ip = line.strip().split()[1].split('/')[0]
+                if not ip.startswith("169.254.") and not ip.startswith("127."):
+                    return ip
+    except:
+        pass
+    
+    return "127.0.0.1"  # Ultimate fallback
+
 def get_device_id():
     """Get or generate a persistent Device ID."""
     # 1. Check Environment Variable
@@ -91,6 +120,12 @@ class LinuxAgentApp(tk.Tk):
         self.init_config()
         self.init_logs()
         self.init_diagnostics()
+        
+        # Register device with server
+        self.register_device()
+        
+        # Auto-create tunnels with other devices after registration
+        self.after(3000, self.auto_create_tunnels)  # Wait 3 seconds for registration to complete
         
         # Start Auto-Refresh Loops
         self.start_auto_refresh()
@@ -319,6 +354,123 @@ class LinuxAgentApp(tk.Tk):
                 self.after(0, func)
         except:
             pass
+
+    def register_device(self):
+        """Register this device with the central server."""
+        def task():
+            try:
+                import socket
+                hostname = socket.gethostname()
+                local_ip = get_local_ip()
+                
+                url = CENTRAL_SERVER_URL
+                device_data = {
+                    "id": DEVICE_ID,
+                    "name": hostname,
+                    "hostname": hostname,
+                    "os_type": "LINUX",
+                    "ip_address": local_ip,
+                    "description": "Linux StrongSwan Agent"
+                }
+                
+                data = json.dumps(device_data).encode('utf-8')
+                req = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'}, method='POST')
+                
+                # SSL Context
+                import ssl
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                
+                with urllib.request.urlopen(req, context=ctx, timeout=5) as response:
+                    if response.status in (200, 201):
+                        print(f"Device registered successfully with IP: {local_ip}")
+                    else:
+                        print(f"Device registration returned status: {response.status}")
+            except Exception as e:
+                print(f"Failed to register device: {e}")
+        
+        threading.Thread(target=task, daemon=True).start()
+
+    def auto_create_tunnels(self):
+        """Automatically create tunnels with other active devices."""
+        def task():
+            try:
+                import socket
+                import ssl
+                
+                local_ip = get_local_ip()
+                
+                # Get list of all devices from server
+                devices_url = CENTRAL_SERVER_URL.replace('/devices', '/devices')
+                
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                
+                with urllib.request.urlopen(devices_url, context=ctx, timeout=5) as response:
+                    if response.status != 200:
+                        print(f"Failed to fetch devices: {response.status}")
+                        return
+                    
+                    data = json.loads(response.read().decode())
+                    if data.get('status') != 'success':
+                        return
+                    
+                    devices = data.get('devices', [])
+                    
+                    # Create tunnels to other devices (except self)
+                    for device in devices:
+                        if device['id'] == DEVICE_ID:
+                            continue  # Skip self
+                        
+                        remote_ip = device.get('ip_address')
+                        if not remote_ip or remote_ip == local_ip:
+                            continue
+                        
+                        # Create tunnel to this device
+                        tunnel_name = f"Linux-to-{device.get('name', device.get('hostname', 'Device'))}"
+                        
+                        tunnels_url = CENTRAL_SERVER_URL.replace('/devices', '/tunnels')
+                        tunnel_data = {
+                            "name": tunnel_name,
+                            "device_id": DEVICE_ID,
+                            "local_address": local_ip,
+                            "local_subnet": f"{local_ip}/32",
+                            "remote_gateway": remote_ip,
+                            "remote_subnet": f"{remote_ip}/32",
+                            "ipsec_mode": "esp-tunnel",
+                            "encryption_algorithm": "aes256",
+                            "integrity_algorithm": "sha256",
+                            "dh_group": "modp2048",
+                            "psk": "DefaultPSK123!",
+                            "auto_start": True
+                        }
+                        
+                        tunnel_json = json.dumps(tunnel_data).encode('utf-8')
+                        req = urllib.request.Request(tunnels_url, data=tunnel_json, 
+                                                     headers={'Content-Type': 'application/json'}, 
+                                                     method='POST')
+                        
+                        try:
+                            with urllib.request.urlopen(req, context=ctx, timeout=5) as resp:
+                                if resp.status in (200, 201):
+                                    print(f"Auto-created tunnel: {tunnel_name} to {remote_ip}")
+                                else:
+                                    print(f"Failed to create tunnel to {remote_ip}: {resp.status}")
+                        except urllib.error.HTTPError as e:
+                            # Tunnel might already exist, that's okay
+                            if e.code == 409:
+                                print(f"Tunnel to {remote_ip} already exists")
+                            else:
+                                print(f"HTTP Error creating tunnel to {remote_ip}: {e.code}")
+                        except Exception as e:
+                            print(f"Error creating tunnel to {remote_ip}: {e}")
+                            
+            except Exception as e:
+                print(f"Failed to auto-create tunnels: {e}")
+        
+        threading.Thread(target=task, daemon=True).start()
 
     def report_status_to_server(self):
         """Report current status to central server."""
