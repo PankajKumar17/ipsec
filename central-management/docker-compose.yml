@@ -1,0 +1,153 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: ipsec-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ipsec_central}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pineox5378}
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ../database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - ipsec-network
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: ipsec-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - ipsec-network
+
+  # Central Management Server
+  management-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ipsec-management
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # Database
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-pineox5378}@postgres:5432/${POSTGRES_DB:-ipsec_central}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      
+      # Redis
+      REDIS_URL: redis://redis:6379/0
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      
+      # Security
+      SECRET_KEY: ${SECRET_KEY:-change-this-in-production-12345678}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-this-jwt-secret-87654321}
+      
+      # Server
+      FLASK_ENV: ${FLASK_ENV:-production}
+      FLASK_APP: app.py
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - server_logs:/var/log/ipsec-server
+      - pki_data:/etc/ipsec/pki
+    ports:
+      - "${SERVER_PORT:-8443}:8443"
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    networks:
+      - ipsec-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8443/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Celery Worker (Background Tasks)
+  celery-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ipsec-celery-worker
+    restart: unless-stopped
+    depends_on:
+      - redis
+      - postgres
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-pineox5378}@postgres:5432/${POSTGRES_DB:-ipsec_central}
+      REDIS_URL: redis://redis:6379/1
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - server_logs:/var/log/ipsec-server
+    command: celery -A services.celery_app worker --loglevel=info
+    networks:
+      - ipsec-network
+
+  # Celery Beat (Scheduler)
+  celery-beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ipsec-celery-beat
+    restart: unless-stopped
+    depends_on:
+      - redis
+      - postgres
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-pineox5378}@postgres:5432/${POSTGRES_DB:-ipsec_central}
+      REDIS_URL: redis://redis:6379/1
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+    command: celery -A services.celery_app beat --loglevel=info
+    networks:
+      - ipsec-network
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  server_logs:
+    driver: local
+  pki_data:
+    driver: local
+
+networks:
+  ipsec-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
