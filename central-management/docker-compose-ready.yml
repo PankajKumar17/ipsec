@@ -1,0 +1,91 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: ipsec-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ipsec
+      POSTGRES_PASSWORD: ipsec123
+      POSTGRES_DB: ipsec_management
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ipsec"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: ipsec-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  management-server:
+    image: python:3.11-slim
+    container_name: ipsec-management
+    restart: unless-stopped
+    working_dir: /app
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        apt-get update -qq && apt-get install -y -qq libpq5 netcat-traditional curl
+        pip install -q --no-cache-dir \
+          flask==3.0.0 flask-sqlalchemy==3.1.1 flask-jwt-extended==4.5.3 \
+          psycopg2-binary==2.9.9 redis==5.0.1 celery==5.3.4 gunicorn==21.2.0 \
+          eventlet==0.33.3 flask-cors==4.0.0 cryptography==41.0.7 pyyaml==6.0.1 \
+          python-dotenv==1.0.0 marshmallow==3.20.1 alembic==1.12.1 flask-migrate==4.0.5 \
+          prometheus-client==0.19.0 flask-socketio==5.3.5 python-socketio==5.10.0 \
+          requests==2.31.0 httpx==0.25.2 email-validator==2.1.0
+        echo "Waiting for postgres..."
+        while ! nc -z postgres 5432; do sleep 1; done
+        echo "Postgres ready! Starting server..."
+        exec gunicorn --worker-class eventlet -w 1 --bind 0.0.0.0:8443 --access-logfile - --error-logfile - --log-level info wsgi:app
+    ports:
+      - "8443:8443"
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ipsec
+      POSTGRES_PASSWORD: ipsec123
+      POSTGRES_DB: ipsec_management
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      SECRET_KEY: production-secret-key-change-this-in-deployment
+      FLASK_ENV: production
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ./app.py:/app/app.py:ro
+      - ./wsgi.py:/app/wsgi.py:ro
+      - ./config.yaml:/app/config.yaml:ro
+      - ./api:/app/api:ro
+      - ./models:/app/models:ro
+      - ./services:/app/services:ro
+      - ./database:/app/database:ro
+      - ./utils:/app/utils:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8443/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  postgres_data:
+  redis_data:
