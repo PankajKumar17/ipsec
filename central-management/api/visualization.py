@@ -7,9 +7,10 @@ from flask_jwt_extended import jwt_required
 from datetime import datetime, timedelta
 
 from database import db
-from models.tunnel import Tunnel, TunnelState
+from models.tunnel import Tunnel, TunnelState, TunnelStatus
 from models.device import Device, DeviceStatus
 from models.policy import Policy
+from sqlalchemy import desc
 
 bp = Blueprint('visualization', __name__)
 
@@ -153,12 +154,55 @@ def get_tunnel_metrics(tunnel_id):
     # For now, return current stats
     
     now = datetime.utcnow()
+    
+    # Fetch history from TunnelStatus
+    start_time = now - timedelta(seconds=time_range)
+    history = TunnelStatus.query.filter(
+        TunnelStatus.tunnel_id == tunnel_id,
+        TunnelStatus.recorded_at >= start_time
+    ).order_by(TunnelStatus.recorded_at.asc()).all()
+    
+    bandwidth_history = []
+    latency_history = []
+    packet_loss_history = []
+    
+    # Calculate rates if we have enough data points
+    if len(history) > 1:
+        for i in range(1, len(history)):
+            prev = history[i-1]
+            curr = history[i]
+            
+            # Time difference in seconds
+            time_diff = (curr.recorded_at - prev.recorded_at).total_seconds()
+            if time_diff <= 0:
+                continue
+                
+            # Bytes difference
+            bytes_in_diff = max(0, curr.bytes_in - prev.bytes_in)
+            bytes_out_diff = max(0, curr.bytes_out - prev.bytes_out)
+            
+            # Calculate Mbps (Bytes * 8 / 1,000,000 / seconds)
+            rx_mbps = (bytes_in_diff * 8) / (1000000 * time_diff)
+            tx_mbps = (bytes_out_diff * 8) / (1000000 * time_diff)
+            
+            bandwidth_history.append({
+                'timestamp': curr.recorded_at.isoformat(),
+                'rx': round(rx_mbps, 2),
+                'tx': round(tx_mbps, 2)
+            })
+            
+            if curr.latency_ms is not None:
+                latency_history.append(curr.latency_ms)
+                
+            if curr.packet_loss_percent is not None:
+                packet_loss_history.append(curr.packet_loss_percent)
+    
     metrics = {
         'tunnel_id': tunnel_id,
         'time_range_seconds': time_range,
         'interval_seconds': interval,
         'current': {
-            'status': tunnel.status.value,
+            'status': tunnel.ike_state.value if tunnel.ike_state else 'disconnected',
             'bandwidth': {
                 'bytes_in': tunnel.bytes_in or 0,
                 'bytes_out': tunnel.bytes_out or 0,
@@ -166,8 +210,8 @@ def get_tunnel_metrics(tunnel_id):
                 'packets_out': tunnel.packets_out or 0
             },
             'performance': {
-                'latency_ms': tunnel.latency_ms or 0,
-                'packet_loss_percent': tunnel.packet_loss or 0,
+                'latency_ms': 0, # tunnel.latency_ms or 0,
+                'packet_loss_percent': 0, # tunnel.packet_loss or 0,
                 'jitter_ms': 0  # TODO: Add jitter tracking
             },
             'encryption': {
@@ -176,6 +220,8 @@ def get_tunnel_metrics(tunnel_id):
                 'dh_group': tunnel.dh_group
             }
         },
+        'bandwidth_history': bandwidth_history,
+        'latency_history': latency_history,
         'timestamp': now.isoformat()
     }
     

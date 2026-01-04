@@ -80,7 +80,8 @@ $groupDevice.Controls.Add($lblHostname)
 $lblIPAddress = New-Object System.Windows.Forms.Label
 $lblIPAddress.Location = New-Object System.Drawing.Point(10, 75)
 $lblIPAddress.Size = New-Object System.Drawing.Size(380, 20)
-$ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notlike "*Loopback*"} | Select-Object -First 1).IPAddress
+$ip = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notlike "*Loopback*" -and $_.IPAddress -notlike "169.254.*"} | Select-Object -First 1).IPAddress
+if (-not $ip) { $ip = "No IP found" }
 $lblIPAddress.Text = "IP Address: $ip"
 $groupDevice.Controls.Add($lblIPAddress)
 
@@ -406,6 +407,23 @@ function Refresh-TunnelList {
         # Pre-fetch all adapter statistics (including hidden) to ensure we catch the VPN adapter
         $allStats = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Get-NetAdapterStatistics -ErrorAction SilentlyContinue
 
+        # Pre-fetch global IPsec stats as fallback
+        $globalBytesIn = 0
+        $globalBytesOut = 0
+        try {
+            $netshOutput = netsh ipsec dynamic show all
+            $lIn = $netshOutput | Select-String "Bytes Received In Tunnels"
+            if ($lIn) { 
+                $val = $lIn.ToString().Split(":")[-1].Trim().Replace(",", "")
+                if ($val -match "^\d+$") { $globalBytesIn = [long]$val }
+            }
+            $lOut = $netshOutput | Select-String "Bytes Sent In Tunnels"
+            if ($lOut) { 
+                $val = $lOut.ToString().Split(":")[-1].Trim().Replace(",", "")
+                if ($val -match "^\d+$") { $globalBytesOut = [long]$val }
+            }
+        } catch {}
+
         foreach ($vpn in $vpnConnections) {
             $item = New-Object System.Windows.Forms.ListViewItem($vpn.Name)
             $item.SubItems.Add($vpn.ServerAddress) | Out-Null
@@ -423,9 +441,13 @@ function Refresh-TunnelList {
                 # Find matching statistics from the pre-fetched list
                 $stats = $allStats | Where-Object { $_.Name -eq $vpn.Name } | Select-Object -First 1
                 
-                if ($stats) {
+                if ($stats -and ($stats.ReceivedBytes -gt 0 -or $stats.SentBytes -gt 0)) {
                     $bytesIn = $stats.ReceivedBytes
                     $bytesOut = $stats.SentBytes
+                } else {
+                    # Fallback to global stats
+                    $bytesIn = $globalBytesIn
+                    $bytesOut = $globalBytesOut
                 }
             } else {
                 $item.ForeColor = [System.Drawing.Color]::Red
@@ -489,7 +511,8 @@ function Register-Device {
         Write-Log "[INIT] Registering device with central server..."
         $url = "$($Script:ServerURL)/register"
         
-        $localIP = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notlike "*Loopback*"} | Select-Object -First 1).IPAddress
+        $localIP = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notlike "*Loopback*" -and $_.IPAddress -notlike "169.254.*"} | Select-Object -First 1).IPAddress
+        if (-not $localIP) { $localIP = "127.0.0.1" }
         $osVersion = (Get-CimInstance Win32_OperatingSystem).Version
         
         $body = @{
@@ -597,22 +620,45 @@ function Get-TunnelStats {
         [string]$TunnelName
     )
     
+    $bytesIn = 0
+    $bytesOut = 0
+    
     try {
-        # Pre-fetch all adapter statistics (including hidden)
+        # Method 1: Adapter Stats
         $allStats = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Get-NetAdapterStatistics -ErrorAction SilentlyContinue
         $stats = $allStats | Where-Object { $_.Name -eq $TunnelName } | Select-Object -First 1
         
         if ($stats) {
-            return @{
-                BytesIn = $stats.ReceivedBytes
-                BytesOut = $stats.SentBytes
-            }
+            $bytesIn = $stats.ReceivedBytes
+            $bytesOut = $stats.SentBytes
         }
     } catch {
-        Write-Log "[DEBUG] Failed to get stats for ${TunnelName}: $_"
+        Write-Log "[DEBUG] Failed to get adapter stats for ${TunnelName}: $_"
     }
     
-    return @{ BytesIn = 0; BytesOut = 0 }
+    # Method 2: Fallback to netsh (Global IPsec stats)
+    # Useful when Native IPsec is used and virtual adapter doesn't show traffic
+    if ($bytesIn -eq 0 -and $bytesOut -eq 0) {
+        try {
+            $netshOutput = netsh ipsec dynamic show all
+            
+            $lIn = $netshOutput | Select-String "Bytes Received In Tunnels"
+            if ($lIn) { 
+                $val = $lIn.ToString().Split(":")[-1].Trim().Replace(",", "")
+                if ($val -match "^\d+$") { $bytesIn = [long]$val }
+            }
+            
+            $lOut = $netshOutput | Select-String "Bytes Sent In Tunnels"
+            if ($lOut) { 
+                $val = $lOut.ToString().Split(":")[-1].Trim().Replace(",", "")
+                if ($val -match "^\d+$") { $bytesOut = [long]$val }
+            }
+        } catch {
+            Write-Log "[DEBUG] Failed to get netsh stats: $_"
+        }
+    }
+    
+    return @{ BytesIn = $bytesIn; BytesOut = $bytesOut }
 }
 
 function Sync-Tunnel-Status {
@@ -664,7 +710,7 @@ function Sync-Tunnel-Status {
             if ($Status -eq "ESTABLISHED") {
                 Write-Log "[INFO] Registering new tunnel '$TunnelName' on server..."
                 
-                $ipObj = Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notlike "*Loopback*"} | Select-Object -First 1
+                $ipObj = Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notlike "*Loopback*" -and $_.IPAddress -notlike "169.254.*"} | Select-Object -First 1
                 $localIP = if ($ipObj) { $ipObj.IPAddress } else { "127.0.0.1" }
                 
                 $body = @{
@@ -968,7 +1014,7 @@ $btnCheckIPsec.Add_Click({ Check-IPsecStatus })
 
 # ============== TIMER ==============
 $timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 5000 # 5 seconds
+$timer.Interval = 30000 # 30 seconds (slower to allow user interaction)
 $timer.Add_Tick({
     Refresh-TunnelList
     
