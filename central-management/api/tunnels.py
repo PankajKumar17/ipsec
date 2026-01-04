@@ -221,16 +221,19 @@ Add-VpnConnection -Name $VpnName -ServerAddress $ServerIP -TunnelType IKEv2 -Aut
         return conf
 
     # Generate config for source
+    local_subnet = data.get('local_subnet', f"{data['local_address']}/32")
+    remote_subnet = data.get('remote_subnet', f"{data['remote_gateway']}/32")
+    
     tunnel_config = dict(base_config)
-    tunnel_config.update(generate_config(device, data['local_address'], data['local_subnet'], data['remote_gateway'], data['remote_subnet']))
+    tunnel_config.update(generate_config(device, data['local_address'], local_subnet, data['remote_gateway'], remote_subnet))
 
     tunnel = Tunnel(
         name=data['name'],
         device_id=device.id,
         local_address=data['local_address'],
-        local_subnet=data.get('local_subnet'),
+        local_subnet=local_subnet,
         remote_gateway=data['remote_gateway'],
-        remote_subnet=data.get('remote_subnet'),
+        remote_subnet=remote_subnet,
         remote_id=data.get('remote_id'),
         ipsec_mode=ipsec_mode,
         encryption_algorithm=data.get('encryption_algorithm', 'aes256'),

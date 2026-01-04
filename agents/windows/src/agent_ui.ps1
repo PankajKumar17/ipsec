@@ -4,9 +4,38 @@
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+# Function to Get or Generate Persistent Device ID
+function Get-DeviceID {
+    $scriptPath = $PSScriptRoot
+    if (-not $scriptPath) { $scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Definition }
+    $idFile = Join-Path $scriptPath "device_id.txt"
+    
+    if (Test-Path $idFile) {
+        try {
+            $id = Get-Content $idFile -ErrorAction Stop
+            if ($id -match "^[0-9a-fA-F-]{36}$") {
+                return $id.Trim()
+            }
+        } catch {
+            Write-Host "Error reading device ID file: $_"
+        }
+    }
+    
+    # Generate new ID
+    $newId = [Guid]::NewGuid().ToString()
+    try {
+        $newId | Out-File -FilePath $idFile -Encoding ascii -Force
+        Write-Host "Generated and saved new Device ID: $newId"
+    } catch {
+        Write-Host "Warning: Could not save device ID to file: $_"
+    }
+    
+    return $newId
+}
+
 # Configuration
 $Script:ServerURL = "http://localhost:8443/api/v1/devices"
-$Script:DeviceID = "0af025ee-26ff-4c1b-ac5c-0aa8ae3fbc0a"  # Use actual device ID from database
+$Script:DeviceID = Get-DeviceID
 $Script:LogBuffer = New-Object System.Collections.ArrayList
 $Script:StartTime = Get-Date
 
@@ -371,7 +400,12 @@ function Refresh-TunnelList {
         $totalTunnels = 0
         $connectedCount = 0
         $disconnectedCount = 0
+        $totalIn = 0
+        $totalOut = 0
         
+        # Pre-fetch all adapter statistics (including hidden) to ensure we catch the VPN adapter
+        $allStats = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Get-NetAdapterStatistics -ErrorAction SilentlyContinue
+
         foreach ($vpn in $vpnConnections) {
             $item = New-Object System.Windows.Forms.ListViewItem($vpn.Name)
             $item.SubItems.Add($vpn.ServerAddress) | Out-Null
@@ -379,16 +413,31 @@ function Refresh-TunnelList {
             $status = $vpn.ConnectionStatus
             $item.SubItems.Add($status) | Out-Null
             
+            $bytesIn = 0
+            $bytesOut = 0
+
             if ($status -eq "Connected") {
                 $item.ForeColor = [System.Drawing.Color]::Green
                 $connectedCount++
+                
+                # Find matching statistics from the pre-fetched list
+                $stats = $allStats | Where-Object { $_.Name -eq $vpn.Name } | Select-Object -First 1
+                
+                if ($stats) {
+                    $bytesIn = $stats.ReceivedBytes
+                    $bytesOut = $stats.SentBytes
+                }
             } else {
                 $item.ForeColor = [System.Drawing.Color]::Red
                 $disconnectedCount++
             }
             
-            $item.SubItems.Add("N/A") | Out-Null
-            $item.SubItems.Add("N/A") | Out-Null
+            $totalIn += $bytesIn
+            $totalOut += $bytesOut
+            
+            # Display raw bytes
+            $item.SubItems.Add("$bytesIn") | Out-Null
+            $item.SubItems.Add("$bytesOut") | Out-Null
             $item.SubItems.Add((Get-Date).ToString()) | Out-Null
             
             $listTunnels.Items.Add($item) | Out-Null
@@ -398,6 +447,7 @@ function Refresh-TunnelList {
         $lblTotalTunnels.Text = "Total Tunnels: $totalTunnels"
         $lblConnected.Text = "Connected: $connectedCount"
         $lblDisconnected.Text = "Disconnected: $disconnectedCount"
+        $lblTotalTraffic.Text = "Total Traffic: In: $totalIn bytes | Out: $totalOut bytes"
         
         Write-Log "[OK] Refreshed tunnel list: $totalTunnels tunnels found"
     } catch {
@@ -434,10 +484,70 @@ function Load-LocalVPNConfig {
     }
 }
 
+function Register-Device {
+    try {
+        Write-Log "[INIT] Registering device with central server..."
+        $url = "$($Script:ServerURL)/register"
+        
+        $localIP = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notlike "*Loopback*"} | Select-Object -First 1).IPAddress
+        $osVersion = (Get-CimInstance Win32_OperatingSystem).Version
+        
+        $body = @{
+            hostname = $env:COMPUTERNAME
+            os_type = "windows"
+            os_version = $osVersion
+            agent_version = "1.0.0"
+            ip_addresses = @($localIP)
+            # We send our generated ID so the server uses it (or maps to it)
+            # Note: The server might assign a NEW ID if we don't handle it, 
+            # but for now we rely on the server accepting our registration.
+            # If the server ignores our ID and gives a new one, we should update.
+            # However, the current server implementation (checked in devices.py) 
+            # generates a new ID if not found. 
+            # To force our ID, we might need to adjust the server or just accept the server's ID.
+            # Let's try to send it as metadata or just rely on hostname matching for now.
+        } | ConvertTo-Json
+        
+        $response = Invoke-RestMethod -Uri $url -Method Post -Body $body -ContentType "application/json" -TimeoutSec 5 -ErrorAction Stop
+        
+        if ($response.status -eq "success") {
+            if ($response.device_id) {
+                $Script:DeviceID = $response.device_id
+                # Save the server-assigned ID to ensure consistency
+                $scriptPath = $PSScriptRoot
+                if (-not $scriptPath) { $scriptPath = Split-Path -Parent $MyInvocation.MyCommand.Definition }
+                $idFile = Join-Path $scriptPath "device_id.txt"
+                $Script:DeviceID | Out-File -FilePath $idFile -Encoding ascii -Force
+                
+                Write-Log "[OK] Device registered successfully. ID: $($Script:DeviceID)"
+                $lblDeviceID.Text = "Device ID: $($Script:DeviceID)"
+            }
+        }
+    } catch {
+        Write-Log "[WARN] Device registration failed: $($_.Exception.Message)"
+        Write-Log "[INFO] Continuing with local Device ID: $($Script:DeviceID)"
+    }
+}
+
 function Sync-WithServer {
     try {
         Write-Log "[SYNC] Syncing with central server..."
         $url = "$($Script:ServerURL)/$($Script:DeviceID)/config"
+        
+        # Report current status during sync
+        $vpnConnections = Get-VpnConnection -ErrorAction SilentlyContinue
+        $isConnected = $false
+        if ($vpnConnections) {
+            foreach ($vpn in $vpnConnections) {
+                if ($vpn.ConnectionStatus -eq "Connected") {
+                    $isConnected = $true
+                    break
+                }
+            }
+        }
+        
+        $statusToReport = if ($isConnected) { "CONNECTED" } else { "DISCONNECTED" }
+        Report-Status $statusToReport
         
         try {
             $response = Invoke-RestMethod -Uri $url -Method Get -TimeoutSec 5 -ErrorAction Stop
@@ -463,6 +573,157 @@ function Sync-WithServer {
     }
 }
 
+function Report-Status {
+    param (
+        [string]$Status
+    )
+    
+    try {
+        $url = "$($Script:ServerURL)/status"
+        $body = @{
+            id = $Script:DeviceID
+            status = $Status
+        } | ConvertTo-Json
+        
+        Invoke-RestMethod -Uri $url -Method Post -Body $body -ContentType "application/json" -TimeoutSec 5 -ErrorAction SilentlyContinue
+        Write-Log "[REPORT] Reported status '$Status' to server"
+    } catch {
+        Write-Log "[WARN] Failed to report status: $($_.Exception.Message)"
+    }
+}
+
+function Get-TunnelStats {
+    param (
+        [string]$TunnelName
+    )
+    
+    try {
+        # Pre-fetch all adapter statistics (including hidden)
+        $allStats = Get-NetAdapter -IncludeHidden -ErrorAction SilentlyContinue | Get-NetAdapterStatistics -ErrorAction SilentlyContinue
+        $stats = $allStats | Where-Object { $_.Name -eq $TunnelName } | Select-Object -First 1
+        
+        if ($stats) {
+            return @{
+                BytesIn = $stats.ReceivedBytes
+                BytesOut = $stats.SentBytes
+            }
+        }
+    } catch {
+        Write-Log "[DEBUG] Failed to get stats for ${TunnelName}: $_"
+    }
+    
+    return @{ BytesIn = 0; BytesOut = 0 }
+}
+
+function Sync-Tunnel-Status {
+    param (
+        [string]$TunnelName,
+        [string]$RemoteAddress,
+        [string]$Status  # "ESTABLISHED" or "DISCONNECTED"
+    )
+    
+    try {
+        $cleanUrl = $Script:ServerURL.Trim()
+        if ($cleanUrl.EndsWith("/devices")) {
+            $baseUrl = $cleanUrl.Substring(0, $cleanUrl.Length - 8) + "/tunnels"
+        } else {
+            $baseUrl = $cleanUrl.Replace("/devices", "/tunnels")
+        }
+        
+        # Ensure BaseURL is valid
+        if ([string]::IsNullOrWhiteSpace($baseUrl)) {
+            Write-Log "[ERROR] BaseURL is empty. ServerURL was: '$Script:ServerURL'"
+            return
+        }
+
+        # Write-Log "[DEBUG] Sync-Tunnel-Status: BaseURL='$baseUrl' DeviceID='$($Script:DeviceID)'"
+        
+        # 1. Find Tunnel
+        $uri = "$baseUrl" + "?device_id=" + $Script:DeviceID
+        # Write-Log "[DEBUG] Checking tunnel at URI: $uri"
+        
+        try {
+            $existingTunnels = Invoke-RestMethod -Uri $uri -Method Get -ErrorAction Stop
+        } catch {
+            # Write-Log "[DEBUG] Failed to fetch tunnels: $($_.Exception.Message)"
+            $existingTunnels = $null
+        }
+        
+        $tunnelId = $null
+        
+        if ($existingTunnels -and $existingTunnels.tunnels) {
+            $match = $existingTunnels.tunnels | Where-Object { $_.name -eq $TunnelName }
+            if ($match) { 
+                $tunnelId = $match.id 
+                # Write-Log "[DEBUG] Found existing tunnel ID: $tunnelId"
+            }
+        }
+        
+        # 2. Create if missing (only if we are connecting)
+        if (-not $tunnelId) {
+            if ($Status -eq "ESTABLISHED") {
+                Write-Log "[INFO] Registering new tunnel '$TunnelName' on server..."
+                
+                $ipObj = Get-NetIPAddress -AddressFamily IPv4 | Where-Object {$_.InterfaceAlias -notlike "*Loopback*"} | Select-Object -First 1
+                $localIP = if ($ipObj) { $ipObj.IPAddress } else { "127.0.0.1" }
+                
+                $body = @{
+                    name = $TunnelName
+                    device_id = $Script:DeviceID
+                    local_address = $localIP
+                    local_subnet = "$localIP/32"
+                    remote_gateway = $RemoteAddress
+                    remote_subnet = "$RemoteAddress/32"
+                    ipsec_mode = "esp-tunnel"
+                    auto_start = $true
+                } | ConvertTo-Json
+                
+                Write-Log "[DEBUG] Creating tunnel at $baseUrl with body: $body"
+                Invoke-RestMethod -Uri $baseUrl -Method Post -Body $body -ContentType "application/json"
+                
+                # Fetch ID
+                Start-Sleep -Seconds 1
+                $existingTunnels = Invoke-RestMethod -Uri $uri -Method Get -ErrorAction SilentlyContinue
+                $match = $existingTunnels.tunnels | Where-Object { $_.name -eq $TunnelName }
+                if ($match) { $tunnelId = $match.id }
+            } else {
+                # Write-Log "[WARN] Tunnel '$TunnelName' not found on server, cannot update status."
+                return
+            }
+        }
+        
+        # 3. Update Status
+        if ($tunnelId) {
+            $statsUrl = "$baseUrl/$tunnelId/stats"
+            
+            # Fetch stats
+            $bytesIn = 0
+            $bytesOut = 0
+            
+            if ($Status -eq "ESTABLISHED") {
+                $stats = Get-TunnelStats -TunnelName $TunnelName
+                $bytesIn = $stats.BytesIn
+                $bytesOut = $stats.BytesOut
+            }
+
+            $statsBody = @{
+                ike_state = $Status
+                child_state = $Status
+                bytes_in = $bytesIn
+                bytes_out = $bytesOut
+            } | ConvertTo-Json
+            
+            # Write-Log "[DEBUG] Updating stats at $statsUrl"
+            Invoke-RestMethod -Uri $statsUrl -Method Post -Body $statsBody -ContentType "application/json"
+            # Write-Log "[REPORT] Updated tunnel '$TunnelName' status to $Status"
+        }
+        
+    } catch {
+        Write-Log "[WARN] Server sync failed for tunnel: $($_.Exception.Message)"
+        # Write-Log "[DEBUG] Stack Trace: $($_.ScriptStackTrace)"
+    }
+}
+
 function Connect-SelectedTunnel {
     if ($listTunnels.SelectedItems.Count -eq 0) {
         [System.Windows.Forms.MessageBox]::Show("Please select a tunnel to connect", "No Selection", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Warning)
@@ -484,6 +745,8 @@ function Connect-SelectedTunnel {
         $vpn = Get-VpnConnection -Name $tunnelName -ErrorAction SilentlyContinue
         if ($vpn -and $vpn.ConnectionStatus -eq "Connected") {
             Write-Log "[OK] Successfully connected to $tunnelName"
+            Report-Status "CONNECTED"
+            Sync-Tunnel-Status $tunnelName $vpn.ServerAddress "ESTABLISHED"
             [System.Windows.Forms.MessageBox]::Show("Connected to $tunnelName!", "Success", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
         } else {
             Write-Log "[INFO] Connection attempt completed for $tunnelName"
@@ -507,6 +770,10 @@ function Disconnect-SelectedTunnel {
     try {
         Write-Log "[DISCONNECT] Disconnecting from tunnel: $tunnelName"
         
+        # Get server address before disconnecting (for reporting)
+        $vpnBefore = Get-VpnConnection -Name $tunnelName -ErrorAction SilentlyContinue
+        $serverAddress = if ($vpnBefore) { $vpnBefore.ServerAddress } else { "" }
+
         # Use & operator to properly invoke external command
         $result = & rasdial $tunnelName /disconnect 2>&1
         
@@ -517,6 +784,10 @@ function Disconnect-SelectedTunnel {
         $vpn = Get-VpnConnection -Name $tunnelName -ErrorAction SilentlyContinue
         if ($vpn -and $vpn.ConnectionStatus -eq "Disconnected") {
             Write-Log "[OK] Disconnected from $tunnelName"
+            Report-Status "DISCONNECTED"
+            if ($serverAddress) {
+                Sync-Tunnel-Status $tunnelName $serverAddress "DISCONNECTED"
+            }
             [System.Windows.Forms.MessageBox]::Show("Disconnected from $tunnelName", "Success", [System.Windows.Forms.MessageBoxButtons]::OK, [System.Windows.Forms.MessageBoxIcon]::Information)
         } else {
             Write-Log "[INFO] Disconnect attempt completed for $tunnelName"
@@ -695,12 +966,29 @@ $btnPing.Add_Click({ Test-Ping })
 $btnTraceroute.Add_Click({ Run-Traceroute })
 $btnCheckIPsec.Add_Click({ Check-IPsecStatus })
 
+# ============== TIMER ==============
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 5000 # 5 seconds
+$timer.Add_Tick({
+    Refresh-TunnelList
+    
+    # Sync stats for connected tunnels
+    $vpnConnections = Get-VpnConnection -ErrorAction SilentlyContinue
+    foreach ($vpn in $vpnConnections) {
+        if ($vpn.ConnectionStatus -eq "Connected") {
+            Sync-Tunnel-Status $vpn.Name $vpn.ServerAddress "ESTABLISHED"
+        }
+    }
+})
+$timer.Start()
+
 # Initialize
 Write-Log "[START] Windows IPsec Agent UI Started"
 Write-Log "[INFO] Device ID: $Script:DeviceID"
 Write-Log "[INFO] Server URL: $Script:ServerURL"
 Refresh-TunnelList
 Load-LocalVPNConfig
+Register-Device
 Sync-WithServer
 
 # Show Form

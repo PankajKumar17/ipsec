@@ -10,14 +10,51 @@ import sys
 import json
 import urllib.request
 import urllib.error
+import uuid
+
+def get_device_id():
+    """Get or generate a persistent Device ID."""
+    # 1. Check Environment Variable
+    if "DEVICE_ID" in os.environ:
+        return os.environ["DEVICE_ID"]
+        
+    # 2. Check local file in script directory
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    id_file = os.path.join(script_dir, "device_id.txt")
+    
+    if os.path.exists(id_file):
+        try:
+            with open(id_file, 'r') as f:
+                content = f.read().strip()
+                if content: return content
+        except:
+            pass
+
+    # 3. Try to use /etc/machine-id for consistency across runs
+    if os.path.exists("/etc/machine-id"):
+        try:
+            with open("/etc/machine-id", 'r') as f:
+                return f.read().strip()
+        except:
+            pass
+
+    # 4. Generate new UUID and save it
+    new_id = str(uuid.uuid4())
+    try:
+        with open(id_file, 'w') as f:
+            f.write(new_id)
+        print(f"Generated and saved new Device ID: {new_id}")
+    except Exception as e:
+        print(f"Warning: Could not save device ID to file: {e}")
+        
+    return new_id
 
 # Configuration
 SWANCTL_CONF = "/etc/swanctl/swanctl.conf"
 MANAGED_CONFIG_PATH = "/etc/swanctl/conf.d/managed_tunnels.conf"
-SERVICE_NAME = "strongswan-starter"
-CENTRAL_SERVER_URL = "http://localhost:8443/api/v1/devices"
-# Default Device ID - in production this should be unique or read from a file
-DEVICE_ID = "linux-server-1" 
+CENTRAL_SERVER_URL = "http://10.221.108.1:8443/api/v1/devices"
+DEVICE_ID = get_device_id()
+print(f"Active Device ID: {DEVICE_ID}") 
 
 class LinuxAgentApp(tk.Tk):
     def __init__(self):
@@ -29,6 +66,10 @@ class LinuxAgentApp(tk.Tk):
         # Set style
         self.style = ttk.Style()
         self.style.theme_use('clam')
+
+        # Detect Service Name
+        self.service_name = self.detect_service_name()
+        print(f"Using service name: {self.service_name}")
         
         # Create Tab Control
         self.tab_control = ttk.Notebook(self)
@@ -53,6 +94,24 @@ class LinuxAgentApp(tk.Tk):
         
         # Start Auto-Refresh Loops
         self.start_auto_refresh()
+
+    def detect_service_name(self):
+        """Detect the correct systemd service name for StrongSwan."""
+        possible_names = ["strongswan-starter", "strongswan", "ipsec"]
+        
+        # First check if any are active
+        for name in possible_names:
+            stdout, _, code = self.run_command(f"systemctl is-active {name}")
+            if code == 0 and stdout == "active":
+                return name
+                
+        # If none active, check if any exist (loaded)
+        for name in possible_names:
+            stdout, _, code = self.run_command(f"systemctl list-units --all -t service --full --no-legend {name}.service")
+            if code == 0 and stdout.strip():
+                return name
+                
+        return "strongswan" # Default fallback
 
     def run_command(self, command):
         """Run a shell command and return output."""
@@ -119,11 +178,11 @@ class LinuxAgentApp(tk.Tk):
 
     def refresh_dashboard(self):
         # Check Service Status
-        stdout, _, code = self.run_command(f"systemctl is-active {SERVICE_NAME}")
+        stdout, _, code = self.run_command(f"systemctl is-active {self.service_name}")
         if code == 0 and stdout == "active":
-            self.status_label.config(text="Running", foreground="green")
+            self.status_label.config(text=f"Running ({self.service_name})", foreground="green")
         else:
-            self.status_label.config(text="Stopped", foreground="red")
+            self.status_label.config(text=f"Stopped ({self.service_name})", foreground="red")
             
         # Parse Tunnels
         self.update_tunnel_list()
@@ -190,83 +249,103 @@ class LinuxAgentApp(tk.Tk):
             self.tree.insert("", "end", values=(current_conn, remote_ip, virtual_ip, bytes_in, bytes_out))
 
     def start_service(self):
-        self.run_command(f"sudo systemctl start {SERVICE_NAME}")
+        self.run_command(f"sudo systemctl start {self.service_name}")
+        # Wait for daemon to initialize then load config
+        time.sleep(2)
+        self.run_command("sudo swanctl --load-all")
         self.refresh_dashboard()
 
     def stop_service(self):
-        self.run_command(f"sudo systemctl stop {SERVICE_NAME}")
+        self.run_command(f"sudo systemctl stop {self.service_name}")
         self.refresh_dashboard()
 
     def restart_service(self):
-        self.run_command(f"sudo systemctl restart {SERVICE_NAME}")
+        self.run_command(f"sudo systemctl restart {self.service_name}")
+        # Wait for daemon to initialize then load config
+        time.sleep(2)
+        self.run_command("sudo swanctl --load-all")
         self.refresh_dashboard()
 
     def sync_with_server(self):
         """Sync configuration with central server."""
-        try:
-            # 1. Get Config
-            url = f"{CENTRAL_SERVER_URL}/{DEVICE_ID}/config"
-            # Disable SSL verification for self-signed certs (dev only)
-            import ssl
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            
-            with urllib.request.urlopen(url, context=ctx) as response:
-                if response.status == 200:
-                    data = json.loads(response.read().decode())
-                    config_text = data.get("config_text", "")
-                    
-                    if not config_text:
-                        messagebox.showwarning("Sync", "Server returned empty configuration.")
-                        return
+        def task():
+            try:
+                # 1. Get Config
+                url = f"{CENTRAL_SERVER_URL}/{DEVICE_ID}/config"
+                # Disable SSL verification for self-signed certs (dev only)
+                import ssl
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                
+                with urllib.request.urlopen(url, context=ctx, timeout=5) as response:
+                    if response.status == 200:
+                        data = json.loads(response.read().decode())
+                        config_text = data.get("config_text", "")
+                        
+                        if not config_text:
+                            self.safe_ui_update(lambda: messagebox.showwarning("Sync", "Server returned empty configuration."))
+                            return
 
-                    # Ensure directory exists
-                    os.makedirs(os.path.dirname(MANAGED_CONFIG_PATH), exist_ok=True)
+                        # Ensure directory exists
+                        os.makedirs(os.path.dirname(MANAGED_CONFIG_PATH), exist_ok=True)
 
-                    # Save to file
-                    with open(MANAGED_CONFIG_PATH, 'w') as f:
-                        f.write(config_text)
-                    
-                    # Reload StrongSwan
-                    stdout, stderr, code = self.run_command("sudo swanctl --load-all")
-                    
-                    if code == 0:
-                        # Report Status back
-                        self.report_status_to_server()
-                        messagebox.showinfo("Sync", "Configuration synced and applied successfully.")
+                        # Save to file
+                        with open(MANAGED_CONFIG_PATH, 'w') as f:
+                            f.write(config_text)
+                        
+                        # Reload StrongSwan
+                        stdout, stderr, code = self.run_command("sudo swanctl --load-all")
+                        
+                        if code == 0:
+                            # Report Status back
+                            self.report_status_to_server()
+                            self.safe_ui_update(lambda: messagebox.showinfo("Sync", "Configuration synced and applied successfully."))
+                        else:
+                            self.safe_ui_update(lambda: messagebox.showerror("Sync Error", f"Configuration saved but failed to apply:\n{stderr}"))
                     else:
-                        messagebox.showerror("Sync Error", f"Configuration saved but failed to apply:\n{stderr}")
-                else:
-                    messagebox.showerror("Sync Error", f"Server returned status code: {response.status}")
-        except urllib.error.URLError as e:
-            messagebox.showerror("Sync Error", f"Could not connect to server:\n{e}")
-        except Exception as e:
-            messagebox.showerror("Sync Error", f"An error occurred:\n{e}")
+                        self.safe_ui_update(lambda: messagebox.showerror("Sync Error", f"Server returned status code: {response.status}"))
+            except urllib.error.URLError as e:
+                self.safe_ui_update(lambda: messagebox.showerror("Sync Error", f"Could not connect to server:\n{e}"))
+            except Exception as e:
+                self.safe_ui_update(lambda: messagebox.showerror("Sync Error", f"An error occurred:\n{e}"))
+
+        threading.Thread(target=task, daemon=True).start()
+
+    def safe_ui_update(self, func):
+        """Safely schedule a UI update on the main thread."""
+        try:
+            if self.winfo_exists():
+                self.after(0, func)
+        except:
+            pass
 
     def report_status_to_server(self):
         """Report current status to central server."""
-        try:
-            # Check status
-            stdout, _, code = self.run_command("sudo swanctl --list-sas")
-            status = "CONNECTED" if "ESTABLISHED" in stdout else "DISCONNECTED"
-            
-            url = f"{CENTRAL_SERVER_URL}/status"
-            data = json.dumps({"id": DEVICE_ID, "status": status}).encode('utf-8')
-            
-            req = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})
-            
-            # SSL Context
-            import ssl
-            ctx = ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = ssl.CERT_NONE
-            
-            with urllib.request.urlopen(req, context=ctx) as response:
-                if response.status != 200:
-                    print(f"Failed to report status: {response.status}")
-        except Exception as e:
-            print(f"Failed to report status: {e}")
+        def task():
+            try:
+                # Check status
+                stdout, _, code = self.run_command("sudo swanctl --list-sas")
+                status = "CONNECTED" if "ESTABLISHED" in stdout else "DISCONNECTED"
+                
+                url = f"{CENTRAL_SERVER_URL}/status"
+                data = json.dumps({"id": DEVICE_ID, "status": status}).encode('utf-8')
+                
+                req = urllib.request.Request(url, data=data, headers={'Content-Type': 'application/json'})
+                
+                # SSL Context
+                import ssl
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                
+                with urllib.request.urlopen(req, context=ctx, timeout=5) as response:
+                    if response.status != 200:
+                        print(f"Failed to report status: {response.status}")
+            except Exception as e:
+                print(f"Failed to report status: {e}")
+        
+        threading.Thread(target=task, daemon=True).start()
 
     # ==========================================
     # Tab 2: Configuration
@@ -318,27 +397,60 @@ class LinuxAgentApp(tk.Tk):
     # Tab 3: Logs
     # ==========================================
     def init_logs(self):
-        control_frame = ttk.Frame(self.tab_logs)
-        control_frame.pack(fill="x", padx=10, pady=5)
+        # Options Frame
+        options_frame = ttk.LabelFrame(self.tab_logs, text="Log Options", padding=5)
+        options_frame.pack(fill="x", padx=10, pady=5)
         
-        ttk.Label(control_frame, text="System Logs (journalctl)").pack(side="left")
-        ttk.Button(control_frame, text="Refresh Logs", command=self.refresh_logs).pack(side="right")
+        # Line Count
+        ttk.Label(options_frame, text="Lines:").pack(side="left", padx=5)
+        self.log_lines_var = tk.StringVar(value="50")
+        lines_combo = ttk.Combobox(options_frame, textvariable=self.log_lines_var, values=["50", "100", "200", "500", "1000"], width=5)
+        lines_combo.pack(side="left", padx=5)
         
+        # Filter
+        ttk.Label(options_frame, text="Filter:").pack(side="left", padx=5)
+        self.log_filter_var = tk.StringVar()
+        filter_entry = ttk.Entry(options_frame, textvariable=self.log_filter_var, width=20)
+        filter_entry.pack(side="left", padx=5)
+        
+        # Auto Refresh Toggle
+        self.auto_refresh_logs_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(options_frame, text="Auto-Refresh (5s)", variable=self.auto_refresh_logs_var).pack(side="left", padx=10)
+        
+        # Refresh Button
+        ttk.Button(options_frame, text="Refresh Now", command=self.refresh_logs).pack(side="right", padx=5)
+        
+        # Log Viewer
         self.log_text = scrolledtext.ScrolledText(self.tab_logs, wrap=tk.WORD, font=("Courier", 9), state='disabled')
         self.log_text.pack(fill="both", expand=True, padx=10, pady=5)
         
+        # Initial Load
         self.refresh_logs()
 
     def refresh_logs(self):
-        cmd = f"journalctl -u {SERVICE_NAME} -n 50 --no-pager"
+        lines = self.log_lines_var.get()
+        filter_text = self.log_filter_var.get().strip()
+        
+        cmd = f"journalctl -u {self.service_name} -n {lines} --no-pager"
+        
+        if filter_text:
+            # Escape simple quotes for shell safety
+            safe_filter = filter_text.replace("'", "'\\''")
+            cmd += f" | grep -i '{safe_filter}'"
+            
         stdout, stderr, code = self.run_command(cmd)
         
         self.log_text.config(state='normal')
         self.log_text.delete(1.0, tk.END)
+        
+        # grep returns 1 if no matches found, which is not an error for us
         if code == 0:
-            self.log_text.insert(tk.END, stdout)
+             self.log_text.insert(tk.END, stdout)
+        elif code == 1 and filter_text:
+             self.log_text.insert(tk.END, f"No logs found matching: {filter_text}")
         else:
-            self.log_text.insert(tk.END, f"Error fetching logs:\n{stderr}")
+            self.log_text.insert(tk.END, f"Error fetching logs (Code {code}):\n{stderr}")
+            
         self.log_text.see(tk.END)
         self.log_text.config(state='disabled')
 
@@ -428,7 +540,8 @@ class LinuxAgentApp(tk.Tk):
         self.after(10000, self.auto_refresh_dashboard_loop)
 
     def auto_refresh_logs_loop(self):
-        self.refresh_logs()
+        if self.auto_refresh_logs_var.get():
+            self.refresh_logs()
         self.after(5000, self.auto_refresh_logs_loop)
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ Device Model - Represents network devices managed by the IPsec solution.
 """
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 
 from sqlalchemy import Column, String, DateTime, Boolean, Text, Enum as SQLEnum, JSON
@@ -108,6 +108,10 @@ class Device(db.Model):
     
     def to_dict(self, include_config=False):
         """Convert device to dictionary representation."""
+        # Convert UTC to IST (UTC + 5:30) for display
+        last_seen_display = self.last_seen + timedelta(hours=5, minutes=30) if self.last_seen else None
+        registered_at_display = self.registered_at + timedelta(hours=5, minutes=30) if self.registered_at else None
+
         data = {
             'id': self.id,
             'name': self.name,
@@ -118,8 +122,8 @@ class Device(db.Model):
             'agent_version': self.agent_version,
             'status': self.status.value,
             'is_active': self.is_active,
-            'last_seen': self.last_seen.isoformat() if self.last_seen else None,
-            'registered_at': self.registered_at.isoformat() if self.registered_at else None,
+            'last_seen': last_seen_display.strftime('%d/%m/%Y %H:%M:%S') if last_seen_display else None,
+            'registered_at': registered_at_display.strftime('%d/%m/%Y %H:%M:%S') if registered_at_display else None,
             'local_subnets': self.local_subnets,
             'description': self.description,
             'location': self.location,
